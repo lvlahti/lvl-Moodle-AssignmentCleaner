@@ -113,3 +113,4 @@ $string['pause'] = 'Pause';
 $string['resume'] = 'Resume';
 $string['pausehelp'] = 'Changes commit per course. Pausing takes effect between courses. Completed courses stay processed.';
 $string['trackerror'] = 'Unable to read progress. Retrying shortly.';
+$string['feedbackscope'] = 'Feedback files include uploaded feedback, annotated and combined PDFs, page images, temporary conversions and per-grade stamp copies. This option preserves grades, feedback text and submission status. Moodle may regenerate previews if the original remains.';

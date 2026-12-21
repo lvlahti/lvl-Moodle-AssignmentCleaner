@@ -6,6 +6,43 @@ namespace local_assignmentcleaner;
 defined('MOODLE_INTERNAL') || die();
 
 final class cleaner_test extends \advanced_testcase {
+    public function test_feedback_includes_editpdf_files(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $user = $gen->create_user();
+        $assign = $gen->create_module('assign', ['course' => $course->id, 'teamsubmission' => 0]);
+        $context = \context_module::instance($assign->cmid);
+        $base = ['assignment' => $assign->id, 'userid' => $user->id, 'timecreated' => time(), 'timemodified' => time()];
+        $DB->insert_record('assign_submission', $base + ['attemptnumber' => 0, 'latest' => 0, 'status' => 'submitted']);
+        $sid = $DB->insert_record('assign_submission', $base + ['attemptnumber' => 1, 'latest' => 1, 'status' => 'submitted']);
+        $gid = $DB->insert_record('assign_grades', $base + ['attemptnumber' => 1, 'grade' => 75, 'grader' => get_admin()->id]);
+        $DB->insert_record('assignfeedback_file', ['assignment' => $assign->id, 'grade' => $gid, 'numfiles' => 1]);
+        $fs = get_file_storage();
+        $file = ['contextid' => $context->id, 'filepath' => '/', 'itemid' => $gid, 'component' => 'assignfeedback_editpdf'];
+        foreach (['download', 'combined', 'partial', 'pages', 'readonlypages', 'stamps', 'tmp_jpg_to_pdf', 'tmp_rotated_jpg'] as $area) {
+            $fs->create_file_from_string(['filearea' => $area, 'filename' => $area . '.PDF'] + $file, 'test');
+        }
+        $fs->create_file_from_string(['filearea' => 'importhtml', 'itemid' => $sid, 'filename' => 'import.html'] + $file, 'html');
+        $fs->create_file_from_string(['component' => 'assignfeedback_file', 'filearea' => 'feedback_files',
+            'filename' => 'review.txt'] + $file, 'review');
+        $other = $fs->create_file_from_string(['filearea' => 'download', 'itemid' => $gid + 999,
+            'filename' => 'other.pdf'] + $file, 'other');
+        $filter = ['courses' => [$course->id], 'types' => ['feedbackfiles'], 'mode' => 'all',
+            'before' => 0, 'minimum' => 0, 'exclude' => []];
+        $this->assertSame(2, cleaner::scan(['exclude' => ['pdf']] + $filter)['files']);
+        $this->assertSame(0, cleaner::scan(['mode' => 'older'] + $filter)['files']);
+        $plan = cleaner::scan($filter);
+        $this->assertSame(10, $plan['files']);
+        $this->assertSame(10, cleaner::remove($filter, $plan['snapshot']));
+        $this->assertSame(0, cleaner::scan($filter)['files']);
+        $this->assertNotFalse($fs->get_file_by_id($other->get_id()));
+        $this->assertEquals(75, $DB->get_field('assign_grades', 'grade', ['id' => $gid]));
+        $this->assertSame('submitted', $DB->get_field('assign_submission', 'status', ['id' => $sid]));
+    }
+
     public function test_selected_area_only(): void {
         global $DB;
         $this->resetAfterTest();

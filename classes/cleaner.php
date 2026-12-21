@@ -11,6 +11,10 @@ final class cleaner {
         'teacher' => ['feedbackfiles', 'comments'],
         'assignment' => ['attachments', 'description'],
     ];
+    // Only per-grade artefacts. Shared system stamps never belong to a cleanup.
+    private const PDF_AREAS = [
+        'download', 'combined', 'partial', 'pages', 'readonlypages', 'stamps', 'tmp_jpg_to_pdf', 'tmp_rotated_jpg',
+    ];
     private const AREAS = [
         'uploads' => ['assignsubmission_file', 'submission_files', 'submission'],
         'feedbackfiles' => ['assignfeedback_file', 'feedback_files', 'grade'],
@@ -47,8 +51,12 @@ final class cleaner {
     }
 
     // Execute bounded queries, including when a single course contains many thousands of files.
-    private static function items(int $course, string $type, array $filter): \Generator {
+    private static function items(int $course, string $type, array $filter, bool $html = false): \Generator {
         global $DB;
+        // Imported online text uses the submission ID, even if no grade has been created yet.
+        if ($type === 'feedbackfiles' && !$html) {
+            yield from self::items($course, $type, $filter, true);
+        }
         $params = ['course' => $course, 'level' => CONTEXT_MODULE];
         $from = " FROM {assign} a
                    JOIN {course_modules} cm ON cm.instance = a.id AND cm.course = a.course
@@ -58,7 +66,7 @@ final class cleaner {
         $fields = 'a.id AS aid, a.name, cx.id AS ctx';
         $id = 'a.id';
         $date = 'a.timemodified';
-        $graded = in_array($type, ['grades', 'comments', 'feedbackfiles'], true);
+        $graded = !$html && in_array($type, ['grades', 'comments', 'feedbackfiles'], true);
         if (!in_array($type, ['attachments', 'description'], true)) {
             $from .= ' JOIN {assign_submission} s ON s.assignment = a.id';
             $where .= " AND a.teamsubmission = 0 AND s.userid > 0 AND s.groupid = 0 AND s.status IN ('submitted','draft')";
@@ -83,10 +91,22 @@ final class cleaner {
         if (isset(self::AREAS[$type])) {
             [$component, $area] = self::AREAS[$type];
             $item = match ($type) {
-                'uploads' => 's.id', 'feedbackfiles' => 'g.id', 'attachments' => '0',
+                'uploads' => 's.id', 'feedbackfiles' => $html ? 's.id' : 'g.id', 'attachments' => '0',
             };
-            $from .= " JOIN {files} f ON f.contextid = cx.id AND f.itemid = $item
-                       AND f.component = :component AND f.filearea = :area";
+            $from .= " JOIN {files} f ON f.contextid = cx.id AND f.itemid = $item";
+            $match = '(f.component = :component AND f.filearea = :area)';
+            if ($type === 'feedbackfiles') {
+                $fields .= ', f.component AS sourcecomponent, f.filearea AS sourcearea';
+                if ($html) {
+                    $component = 'assignfeedback_editpdf';
+                    $area = 'importhtml';
+                } else {
+                    [$in, $pdfparams] = $DB->get_in_or_equal(self::PDF_AREAS, SQL_PARAMS_NAMED, 'pdfarea');
+                    $params += $pdfparams + ['pdfcomponent' => 'assignfeedback_editpdf'];
+                    $match = "($match OR (f.component = :pdfcomponent AND f.filearea $in))";
+                }
+            }
+            $from .= " AND $match";
             $params += ['component' => $component, 'area' => $area, 'minimum' => $filter['minimum']];
             $where .= " AND f.filename <> '.' AND f.filesize >= :minimum";
             if ($filter['before']) {
@@ -199,6 +219,16 @@ final class cleaner {
         $type = $row->kind;
         if (isset(self::AREAS[$type])) {
             [$component, $area, $field] = self::AREAS[$type];
+            if ($type === 'feedbackfiles' && $row->sourcecomponent === 'assignfeedback_editpdf') {
+                $component = 'assignfeedback_editpdf';
+                $area = $row->sourcearea;
+                $field = null;
+                $expected = $area === 'importhtml' ? $row->sid : ($row->gid ?? null);
+                if (!$expected || $expected != $row->itemid ||
+                        ($area !== 'importhtml' && !in_array($area, self::PDF_AREAS, true))) {
+                    throw new \moodle_exception('changed', 'local_assignmentcleaner');
+                }
+            }
             $fs = get_file_storage();
             $file = $fs->get_file_by_id($row->id);
             if (!$file || $file->get_contextid() != $row->ctx || $file->get_itemid() != $row->itemid ||

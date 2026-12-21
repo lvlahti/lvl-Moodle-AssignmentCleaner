@@ -273,6 +273,9 @@ foreach (cleaner::GROUPS as $group => $types) {
             (in_array($type, $filter['types']) ? 'checked' : '') . (!$extended && $type !== 'uploads' ? ' disabled' : '') .
             '> ' . $t($type) . '</label>';
     }
+    if ($group === 'teacher') {
+        echo html_writer::div($t('feedbackscope'), 'small text-muted');
+    }
     echo '</fieldset>';
 }
 echo '</div></div>';
@@ -320,6 +323,9 @@ if ($plan) {
         echo html_writer::div($t($filter['group']) . ' — ' . s($filter['focusname']), 'alert alert-info');
     }
     echo html_writer::div($t('pausehelp'), 'small mb-2');
+    if (in_array('feedbackfiles', $filter['types'], true)) {
+        echo $OUTPUT->notification($t('feedbackscope'), 'warning');
+    }
     $table = new html_table();
     $headers[3] = $t('volume');
     $table->head = $headers;
