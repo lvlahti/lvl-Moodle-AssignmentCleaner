@@ -13,18 +13,14 @@ require_capability('local/assignmentcleaner:manage', context_system::instance())
 $t = fn($key) => get_string($key, 'local_assignmentcleaner');
 $url = new moodle_url('/local/assignmentcleaner/index.php');
 $action = optional_param('action', '', PARAM_ALPHA);
-if (in_array($action, ['checkupdate', 'installupdate'], true)) {
+if ($action === 'checkupdate') {
     require_sesskey();
     require_capability('moodle/site:config', context_system::instance());
     if (!is_siteadmin() || !data_submitted()) {
         throw new invalid_parameter_exception();
     }
-    if ($action === 'checkupdate') {
-        updater::refresh();
-        redirect($url);
-    }
-    updater::install(required_param('digest', PARAM_ALPHANUM));
-    redirect(new moodle_url('/admin/index.php', ['cache' => 0, 'confirmplugincheck' => 1]));
+    updater::refresh();
+    redirect($url);
 }
 $state = $SESSION->local_assignmentcleaner ?? null;
 $filter = ['courses' => [], 'types' => ['uploads'], 'mode' => 'all', 'minimum' => 0, 'before' => 0, 'exclude' => []];
@@ -143,10 +139,32 @@ if (is_siteadmin()) {
         if (empty($info['digest']) || updater::blocked()) {
             echo $OUTPUT->notification($t(empty($info['digest']) ? 'badpackage' : 'deployblocked'), 'warning');
         } else {
-            echo '<p class="small">' . $t('updatehint') . '</p>' . $startupdate .
-                '<input type="hidden" name="digest" value="' . s($info['digest']) . '">' .
-                '<button class="btn btn-primary" name="action" value="installupdate">' .
-                $t('installnow') . ' <bdi>' . s($available) . '</bdi></button></form>';
+            $upgrade = new moodle_url('/admin/index.php', ['cache' => 0, 'confirmrelease' => 1, 'confirmplugincheck' => 1]);
+            echo '<p class="small">' . $t('updatehint') . '</p>' .
+                '<button class="btn btn-primary" id="ac-install" disabled type="button" data-digest="' . s($info['digest']) .
+                '" data-next="' . $upgrade->out() . '" data-busy="' . s($t('installing')) . '">' .
+                $t('installnow') . ' <bdi>' . s($available) . '</bdi></button>';
+            $PAGE->requires->js_init_code(<<<'JS'
+require(['core/ajax', 'core/notification'], function(Ajax, Notification) {
+    const install = document.getElementById('ac-install');
+    install.disabled = false;
+    install.addEventListener('click', async function() {
+        const title = install.textContent;
+        install.disabled = true;
+        install.textContent = install.dataset.busy;
+        try {
+            await Ajax.call([{methodname: 'local_assignmentcleaner_install_update',
+                args: {digest: install.dataset.digest}}])[0];
+            window.location.assign(install.dataset.next);
+        } catch (error) {
+            install.disabled = false;
+            install.textContent = title;
+            Notification.exception(error);
+        }
+    });
+});
+JS
+            );
         }
     } else if ($status === 'checked' && isset($info['version'])) {
         echo html_writer::div($t('currentversion'), 'text-success');

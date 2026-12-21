@@ -104,7 +104,7 @@ final class updater {
         global $CFG;
         require_capability('moodle/site:config', \context_system::instance());
         require_sesskey();
-        if (!is_siteadmin() || !data_submitted() || self::blocked()) {
+        if (!is_siteadmin() || !defined('AJAX_SCRIPT') || !AJAX_SCRIPT || $_SERVER['REQUEST_METHOD'] !== 'POST' || self::blocked()) {
             throw new \moodle_exception('deployblocked', self::COMPONENT);
         }
         $lock = \core\lock\lock_config::get_lock_factory(self::COMPONENT)->get_lock('delete', 0);
@@ -133,8 +133,14 @@ final class updater {
             if (moodle_needs_upgrading(false) || self::blocked()) {
                 throw new \moodle_exception('deploybusy', self::COMPONENT);
             }
+            require_once($CFG->libdir . '/environmentlib.php');
+            [$ok] = check_moodle_environment($CFG->release, ENV_SELECT_RELEASE);
+            if (!$ok) {
+                throw new \moodle_exception('envfailed', self::COMPONENT);
+            }
             $package = (object)['component' => self::COMPONENT, 'zipfilepath' => $path];
-            if (!$manager->install_plugins([$package], true, true)) {
+            if (!$manager->install_plugins([$package], true, true) ||
+                    !is_file($local->rootdir . '/index.php') || !is_file($local->rootdir . '/version.php')) {
                 throw new \moodle_exception('install_plugins_failed', 'core_plugin');
             }
         } finally {

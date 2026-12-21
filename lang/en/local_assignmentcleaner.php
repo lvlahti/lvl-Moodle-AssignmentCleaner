@@ -81,3 +81,5 @@ $string['deployblocked'] = 'Direct installation unavailable. Check deployment se
 $string['deploybusy'] = 'Finish other pending upgrades or cleanup operations before installing.';
 $string['badpackage'] = 'The release or package could not be verified. Check for updates again.';
 $string['downloadfailed'] = 'Download failed. Check GitHub connectivity and temporary storage.';
+$string['installing'] = 'Downloading and installing…';
+$string['envfailed'] = 'Moodle environment check failed. Review the environment report before upgrading.';
