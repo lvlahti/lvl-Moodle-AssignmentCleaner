@@ -39,23 +39,7 @@ class check_updates extends \core\task\scheduled_task {
     }
 
     public function execute() {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-        set_config('checkstatus', 'checkfailed', self::COMPONENT);
-        $client = new \curl();
-        $client->setHeader(['Accept: application/vnd.github+json',
-            'User-Agent: Moodle-AssignmentCleaner']);
-        $result = $client->get('https://api.github.com/repos/' . self::REPO . '/releases', ['per_page' => 100],
-            ['CURLOPT_FOLLOWLOCATION' => false, 'CURLOPT_TIMEOUT' => 20, 'CURLOPT_CONNECTTIMEOUT' => 5]);
-        $releases = json_decode((string)$result, true);
-        if (($client->get_info()['http_code'] ?? 0) != 200 || !is_array($releases) || !array_is_list($releases)) {
-            throw new \moodle_exception('checkfailed', self::COMPONENT);
-        }
-        $installed = \core_plugin_manager::instance()->get_plugin_info(self::COMPONENT)->release;
-        $version = self::newer($releases, $installed);
-        set_config('available', $version, self::COMPONENT);
-        set_config('lastchecked', time(), self::COMPONENT);
-        set_config('checkstatus', 'checked', self::COMPONENT);
+        $version = \local_assignmentcleaner\updater::refresh()['version'];
         if (!$version || get_config(self::COMPONENT, 'notified') === $version) {
             return;
         }

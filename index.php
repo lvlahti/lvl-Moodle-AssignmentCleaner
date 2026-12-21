@@ -3,6 +3,7 @@
 
 use local_assignmentcleaner\cleaner;
 use local_assignmentcleaner\filters;
+use local_assignmentcleaner\updater;
 
 require_once(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/adminlib.php');
@@ -12,6 +13,19 @@ require_capability('local/assignmentcleaner:manage', context_system::instance())
 $t = fn($key) => get_string($key, 'local_assignmentcleaner');
 $url = new moodle_url('/local/assignmentcleaner/index.php');
 $action = optional_param('action', '', PARAM_ALPHA);
+if (in_array($action, ['checkupdate', 'installupdate'], true)) {
+    require_sesskey();
+    require_capability('moodle/site:config', context_system::instance());
+    if (!is_siteadmin() || !data_submitted()) {
+        throw new invalid_parameter_exception();
+    }
+    if ($action === 'checkupdate') {
+        updater::refresh();
+        redirect($url);
+    }
+    updater::install(required_param('digest', PARAM_ALPHANUM));
+    redirect(new moodle_url('/admin/index.php', ['cache' => 0, 'confirmplugincheck' => 1]));
+}
 $state = $SESSION->local_assignmentcleaner ?? null;
 $filter = ['courses' => [], 'types' => ['uploads'], 'mode' => 'all', 'minimum' => 0, 'before' => 0, 'exclude' => []];
 $date = '';
@@ -113,12 +127,31 @@ if (is_siteadmin()) {
     $installed = core_plugin_manager::instance()->get_plugin_info('local_assignmentcleaner')->release;
     $status = $config->checkstatus ?? 'pendingcheck';
     $last = empty($config->lastchecked) ? '' : ' · ' . userdate($config->lastchecked);
-    echo html_writer::div('Assignment Cleaner ' . s($installed) . ' · ' . $t($status) . $last, 'small mb-2');
-    if (!empty($config->available) && version_compare($config->available, $installed, '>')) {
-        $link = \local_assignmentcleaner\task\check_updates::link($config->available);
-        echo $OUTPUT->notification(html_writer::link($link,
-            get_string('newversion', 'local_assignmentcleaner', s($config->available))), 'info');
+    $info = json_decode($config->releaseinfo ?? '{}', true);
+    $available = $info['version'] ?? '';
+    $startupdate = '<form method="post" class="d-inline" action="' . $url->out() .
+        '"><input type="hidden" name="sesskey" value="' . sesskey() . '">';
+    echo '<section class="border rounded p-3 mb-3"><div class="d-flex flex-wrap align-items-center justify-content-between">' .
+        '<strong>Assignment Cleaner <bdi>' . s($installed) . '</bdi></strong>' . $startupdate .
+        '<button class="btn btn-outline-primary btn-sm" name="action" value="checkupdate">' .
+        $t('checknow') . '</button></form></div>';
+    echo html_writer::div($t($status) . $last, 'small text-muted my-2');
+    if ($available && version_compare($available, $installed, '>')) {
+        echo html_writer::link(\local_assignmentcleaner\task\check_updates::link($available),
+            get_string('newversion', 'local_assignmentcleaner', s($available)));
+        echo '<div class="my-2" style="white-space:pre-wrap;overflow-wrap:anywhere">' . s($info['notes'] ?? '') . '</div>';
+        if (empty($info['digest']) || updater::blocked()) {
+            echo $OUTPUT->notification($t(empty($info['digest']) ? 'badpackage' : 'deployblocked'), 'warning');
+        } else {
+            echo '<p class="small">' . $t('updatehint') . '</p>' . $startupdate .
+                '<input type="hidden" name="digest" value="' . s($info['digest']) . '">' .
+                '<button class="btn btn-primary" name="action" value="installupdate">' .
+                $t('installnow') . ' <bdi>' . s($available) . '</bdi></button></form>';
+        }
+    } else if ($status === 'checked' && isset($info['version'])) {
+        echo html_writer::div($t('currentversion'), 'text-success');
     }
+    echo '</section>';
 }
 
 echo $OUTPUT->notification($t('warning'), 'warning');
