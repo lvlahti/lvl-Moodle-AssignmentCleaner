@@ -20,6 +20,9 @@ final class filters_test extends \advanced_testcase {
         $this->assertSame(0, filters::minimum('۰'));
         $this->assertSame(1048576, filters::minimum('۱۰۲۴'));
         $this->assertSame(1024, filters::minimum('١'));
+        $this->assertSame(1048576, filters::minimum('۱', 'mb'));
+        $this->assertSame(1073741824, filters::minimum('1', 'gb'));
+        $this->assertSame(0, filters::minimum('', 'gb'));
         $this->expectException(\moodle_exception::class);
         filters::minimum('-1');
     }

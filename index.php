@@ -15,6 +15,8 @@ $action = optional_param('action', '', PARAM_ALPHA);
 $state = $SESSION->local_assignmentcleaner ?? null;
 $filter = ['courses' => [], 'types' => ['uploads'], 'mode' => 'all', 'minimum' => 0, 'before' => 0, 'exclude' => []];
 $date = '';
+$size = '0';
+$unit = 'kb';
 $plan = null;
 $extended = has_capability('local/assignmentcleaner:content', context_system::instance());
 if ($action) {
@@ -26,7 +28,9 @@ if ($action) {
         $date = optional_param('before', '', PARAM_RAW_TRIMMED);
         try {
             $cutoff = filters::cutoff($date, core_date::get_user_timezone_object());
-            $minimum = filters::minimum(optional_param('minimum', '', PARAM_RAW_TRIMMED));
+            $size = optional_param('minimum', '', PARAM_RAW_TRIMMED);
+            $unit = optional_param('unit', 'kb', PARAM_ALPHA);
+            $minimum = filters::minimum($size, $unit);
         } catch (moodle_exception $error) {
             if ($action !== 'extensions') {
                 throw $error;
@@ -163,13 +167,19 @@ echo '</div></div>';
 echo '<div class="row mb-3"><div class="col-lg-4"><label>' . $t('mode') . '<br>';
 echo html_writer::select(['draft' => $t('draft'), 'older' => $t('older'), 'all' => $t('all')],
     'mode', $filter['mode'], false) . '</label><p class="small text-muted">' . $t('modehelp') . '</p></div>';
-foreach (['before' => 'datehelp', 'minimum' => 'sizehelp'] as $key => $help) {
-    $value = $key === 'before' ? $date : $filter['minimum'] / 1024;
-    $attrs = $key === 'before' ? 'placeholder="1404/07/01" maxlength="10"' : 'inputmode="numeric" maxlength="12"';
-    echo '<div class="col-lg-4"><label class="w-100">' . $t($key . 'filter') .
-        '<input class="form-control" type="text" dir="ltr" name="' . $key . '" value="' . s((string)$value) .
-        '" ' . $attrs . '></label><p class="small text-muted">' . $t($help) . '</p></div>';
-}
+echo '<div class="col-lg-4"><label for="ac-open">' . $t('beforefilter') . '</label>';
+echo '<input type="hidden" name="before" value="' . s($date) . '">';
+echo '<div class="d-flex"><button id="ac-open" type="button" class="btn btn-outline-primary flex-grow-1" ' .
+    'aria-haspopup="dialog" data-empty="' . s($t('alldates')) . '"><i class="fa fa-calendar mx-2" aria-hidden="true"></i>' .
+    '<bdi>' . s($date ?: $t('alldates')) . '</bdi></button>' .
+    '<button type="button" class="btn btn-link" id="ac-clear">' . $t('cleardate') . '</button></div>' .
+    '<p class="small text-muted">' . $t('datehelp') . '</p></div>';
+echo '<div class="col-lg-4"><label for="ac-size">' . $t('minimumfilter') . '</label><div class="d-flex">' .
+    '<input id="ac-size" class="form-control" type="text" dir="ltr" name="minimum" inputmode="numeric" ' .
+    'maxlength="12" value="' . s($size) . '" style="min-width:0">' .
+    html_writer::select(['kb' => $t('kb'), 'mb' => $t('mb'), 'gb' => $t('gb')], 'unit', $unit, false,
+        ['aria-label' => $t('sizeunit'), 'class' => 'form-select mx-1', 'style' => 'width:auto']) .
+    '</div><p class="small text-muted">' . $t('sizehelp') . '</p></div>';
 echo '</div><fieldset class="border rounded p-3 mb-3"><legend>' . $t('exclude') . '</legend>';
 echo '<div id="ac-ext" aria-live="polite" data-empty="' . s($t('noext')) . '" data-loading="' . s($t('loading')) .
     '" data-retry="' . s($t('retry')) . '" data-failed="' . s($t('failed')) . '" data-none="' . s($t('nosuffix')) . '"></div></fieldset>';
@@ -200,4 +210,16 @@ if ($plan) {
     }
     echo '</section>';
 }
+$calendar = filters::calendar(core_date::get_user_timezone_object());
+echo '<dialog id="ac-calendar" class="rounded border shadow p-3" dir="rtl" aria-labelledby="ac-title" ' .
+    'style="width:23rem;max-width:94vw" data-calendar="' . s(json_encode($calendar)) . '">' .
+    '<h4 id="ac-title">' . $t('beforefilter') . '</h4><div class="d-flex align-items-center justify-content-between">' .
+    '<button type="button" id="ac-prev" class="btn btn-light" aria-label="' . $t('prevmonth') . '">❯</button>' .
+    '<select id="ac-month" class="form-select w-auto" aria-label="' . $t('monthname') . '"></select>' .
+    '<select id="ac-year" class="form-select w-auto" aria-label="' . $t('yearname') . '"></select>' .
+    '<button type="button" id="ac-next" class="btn btn-light" aria-label="' . $t('nextmonth') . '">❮</button></div>' .
+    '<div id="ac-days" class="my-3 text-center" style="display:grid;grid-template-columns:repeat(7,1fr);gap:2px"></div>' .
+    '<div class="d-flex justify-content-between"><button type="button" class="btn btn-outline-primary" id="ac-today">' .
+    $t('today') . '</button><button type="button" class="btn btn-secondary" id="ac-cancel">' . get_string('cancel') .
+    '</button></div></dialog>';
 echo $OUTPUT->footer();

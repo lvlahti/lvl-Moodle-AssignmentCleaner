@@ -32,14 +32,36 @@ final class filters {
         return (new \DateTimeImmutable($date . ' 00:00:00', $zone))->getTimestamp();
     }
 
-    public static function minimum(string $value): int {
+    public static function calendar(\DateTimeZone $zone): array {
+        $calendar = \IntlCalendar::createInstance('UTC', 'fa_IR@calendar=persian');
+        $local = new \DateTimeImmutable('now', $zone);
+        $calendar->setTime(($local->getTimestamp() + $local->getOffset()) * 1000);
+        $today = [$calendar->get(\IntlCalendar::FIELD_YEAR),
+            $calendar->get(\IntlCalendar::FIELD_MONTH) + 1, $calendar->get(\IntlCalendar::FIELD_DAY_OF_MONTH)];
+        // Derive weekdays and leap years with the same ICU calendar used for validation.
+        $years = [];
+        for ($year = 1300; $year <= $today[0] + 30; $year++) {
+            $calendar->set($year, 0, 1, 0, 0, 0);
+            $years[$year] = [$calendar->get(\IntlCalendar::FIELD_DAY_OF_WEEK) % 7,
+                $calendar->getActualMaximum(\IntlCalendar::FIELD_DAY_OF_YEAR)];
+        }
+        return compact('today', 'years');
+    }
+
+    public static function minimum(string $value, string $unit = 'kb'): int {
+        $factor = match ($unit) {
+            'kb' => 1024,
+            'mb' => 1024 ** 2,
+            'gb' => 1024 ** 3,
+            default => throw new \moodle_exception('invalidsize', 'local_assignmentcleaner'),
+        };
         $value = self::digits($value);
         if ($value === '') {
             return 0;
         }
-        if (!preg_match('/^[0-9]{1,12}$/D', $value)) {
+        if (!preg_match('/^[0-9]{1,12}$/D', $value) || (int)$value > intdiv(PHP_INT_MAX, $factor)) {
             throw new \moodle_exception('invalidsize', 'local_assignmentcleaner');
         }
-        return (int)$value * 1024;
+        return (int)$value * $factor;
     }
 }
