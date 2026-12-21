@@ -1,4 +1,12 @@
-# Assignment Cleaner · Moodle 5.0 · 0.2.0 alpha
+# Assignment Cleaner · Moodle 5.0 · 0.2.1 alpha
+
+## فیلترهای پاکسازی
+
+تاریخ شمسی را مانند ۱۴۰۴/۰۷/۰۱ وارد کنید. اگر خالی باشد همهٔ تاریخ‌ها بررسی می‌شوند. مرز زمانی ابتدای روز انتخاب‌شده در منطقهٔ زمانی کاربر مودل است. برای فایل، زمان آخرین تغییر فایل و رکورد مرتبط هر دو باید پیش از این مرز باشند.
+
+حداقل حجم به ازای هر فایل است. خالی یا صفر یعنی بدون محدودیت. ۱۰۲۴ کیبی‌بایت برابر با ۱٬۰۴۸٬۵۷۶ بایت است.
+
+پیش‌نویس یعنی وضعیت draft. تلاش قبلی یعنی latest برابر صفر است. گزینهٔ همه شامل وضعیت‌های draft و submitted در تلاش‌های قبلی و فعلی است. نمره و بازخورد براساس همان تلاش تطبیق داده می‌شوند. فایل پیوست و توضیحات خود تکلیف مستقل از فیلتر تلاش هستند.
 
 ## اعلان نسخهٔ جدید
 
@@ -26,6 +34,6 @@
 
 The additional system capability `local/assignmentcleaner:content` is required for everything except student file uploads. Individual attempts only. Submission status is preserved. Scope covers standard assignment data, not rubrics, history, group submissions or embedded media. Use inactive courses with no concurrent edits. File sizes are logical totals, not guaranteed disk savings. Recreate pending cleanup previews after upgrading from 0.1.x.
 
-No automatic backups, recurring cleanup or restore feature. Test against Moodle 5.0 before production use. From a configured Moodle PHPUnit installation run `vendor/bin/phpunit local/assignmentcleaner/tests/cleaner_test.php`.
+No automatic backups, recurring cleanup or restore feature. Test against Moodle 5.0 before production use. From a configured Moodle PHPUnit installation run `vendor/bin/phpunit local/assignmentcleaner/tests`.
 
 Licensed under GPL-3.0-or-later.

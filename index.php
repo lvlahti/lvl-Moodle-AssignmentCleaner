@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use local_assignmentcleaner\cleaner;
+use local_assignmentcleaner\filters;
 
 require_once(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/adminlib.php');
@@ -23,11 +24,20 @@ if ($action) {
     }
     if (in_array($action, ['preview', 'extensions'], true)) {
         $date = optional_param('before', '', PARAM_RAW_TRIMMED);
-        $day = DateTimeImmutable::createFromFormat('!Y-m-d', $date, core_date::get_user_timezone_object());
+        try {
+            $cutoff = filters::cutoff($date, core_date::get_user_timezone_object());
+            $minimum = filters::minimum(optional_param('minimum', '', PARAM_RAW_TRIMMED));
+        } catch (moodle_exception $error) {
+            if ($action !== 'extensions') {
+                throw $error;
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => $error->getMessage()]);
+            exit;
+        }
         $ids = required_param('courses', PARAM_RAW);
         $excluded = json_decode(required_param('exclude', PARAM_RAW), true);
-        if (($date !== '' && (!$day || $day->format('Y-m-d') !== $date)) ||
-                !preg_match('/^[1-9]\d*(,[1-9]\d*)*$/D', $ids) || !is_array($excluded) ||
+        if (!preg_match('/^[1-9]\d*(,[1-9]\d*)*$/D', $ids) || !is_array($excluded) ||
                 array_filter($excluded, fn($value) => !is_string($value))) {
             throw new invalid_parameter_exception();
         }
@@ -36,8 +46,8 @@ if ($action) {
             'types' => array_values(array_unique(required_param_array('types', PARAM_ALPHA))),
             'mode' => required_param('mode', PARAM_ALPHA),
             'exclude' => array_values($excluded),
-            'minimum' => max(0, optional_param('minimum', 0, PARAM_INT)) * 1024,
-            'before' => $day ? $day->getTimestamp() : 0,
+            'minimum' => $minimum,
+            'before' => $cutoff,
         ];
     } else {
         if (!$state || time() > $state->expires || !hash_equals($state->token, required_param('token', PARAM_ALPHANUM))) {
@@ -51,7 +61,7 @@ if ($action) {
     if ($action === 'extensions') {
         \core\session\manager::write_close();
         header('Content-Type: application/json; charset=utf-8');
-        echo json_encode((object)cleaner::extensions($filter), JSON_THROW_ON_ERROR);
+        echo json_encode(['extensions' => (object)cleaner::extensions($filter)], JSON_THROW_ON_ERROR);
         exit;
     }
     $plan = cleaner::scan($filter);
@@ -150,17 +160,19 @@ foreach (cleaner::GROUPS as $group => $types) {
     echo '</fieldset>';
 }
 echo '</div></div>';
-echo '<div class="d-flex flex-wrap align-items-end mb-3"><label class="mx-2">' . $t('mode') . '<br>';
+echo '<div class="row mb-3"><div class="col-lg-4"><label>' . $t('mode') . '<br>';
 echo html_writer::select(['draft' => $t('draft'), 'older' => $t('older'), 'all' => $t('all')],
-    'mode', $filter['mode'], false) . '</label>';
-foreach (['before' => 'date', 'minimum' => 'number'] as $key => $type) {
+    'mode', $filter['mode'], false) . '</label><p class="small text-muted">' . $t('modehelp') . '</p></div>';
+foreach (['before' => 'datehelp', 'minimum' => 'sizehelp'] as $key => $help) {
     $value = $key === 'before' ? $date : $filter['minimum'] / 1024;
-    echo '<label class="mx-2">' . $t($key . 'filter') . '<input class="form-control" type="' .
-        $type . '" name="' . $key . '" value="' . s((string)$value) . '"' . ($key === 'minimum' ? ' min="0"' : '') . '></label>';
+    $attrs = $key === 'before' ? 'placeholder="1404/07/01" maxlength="10"' : 'inputmode="numeric" maxlength="12"';
+    echo '<div class="col-lg-4"><label class="w-100">' . $t($key . 'filter') .
+        '<input class="form-control" type="text" dir="ltr" name="' . $key . '" value="' . s((string)$value) .
+        '" ' . $attrs . '></label><p class="small text-muted">' . $t($help) . '</p></div>';
 }
 echo '</div><fieldset class="border rounded p-3 mb-3"><legend>' . $t('exclude') . '</legend>';
 echo '<div id="ac-ext" aria-live="polite" data-empty="' . s($t('noext')) . '" data-loading="' . s($t('loading')) .
-    '" data-failed="' . s($t('failed')) . '" data-none="' . s($t('nosuffix')) . '"></div></fieldset>';
+    '" data-retry="' . s($t('retry')) . '" data-failed="' . s($t('failed')) . '" data-none="' . s($t('nosuffix')) . '"></div></fieldset>';
 echo '<button class="btn btn-primary" disabled id="ac-preview" name="action" value="preview">' .
     $t('preview') . '</button></form>';
 if ($plan) {

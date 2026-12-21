@@ -31,13 +31,22 @@
             const data = new FormData(form);
             data.set('action', 'extensions');
             try {
-                const response = await fetch(form.action, {method: 'POST', body: data});
+                const response = await fetch(form.getAttribute('action'), {method: 'POST', body: data});
                 const counts = await response.json();
+                if (counts.error) {
+                    if (revision === current) {
+                        ext.textContent = counts.error;
+                    }
+                    return;
+                }
+                if (!response.ok || !counts.extensions) {
+                    throw new Error('Invalid extension response');
+                }
                 if (revision !== current) {
                     return;
                 }
                 ext.replaceChildren();
-                const names = Object.keys(counts);
+                const names = Object.keys(counts.extensions);
                 for (const name of names) {
                     const label = document.createElement('label');
                     label.className = 'mx-2';
@@ -45,7 +54,7 @@
                     checkbox.type = 'checkbox';
                     checkbox.checked = excluded.has(name);
                     checkbox.dataset.suffix = name;
-                    label.append(checkbox, ' ' + (name || ext.dataset.none) + ' (' + counts[name] + ')');
+                    label.append(checkbox, ' ' + (name || ext.dataset.none) + ' (' + counts.extensions[name] + ')');
                     ext.append(label);
                 }
                 if (!names.length) {
@@ -55,7 +64,13 @@
                 button.disabled = false;
             } catch (error) {
                 if (current === revision) {
-                    ext.textContent = ext.dataset.failed;
+                    ext.textContent = ext.dataset.failed + ' ';
+                    const retry = document.createElement('button');
+                    retry.type = 'button';
+                    retry.className = 'btn btn-secondary btn-sm';
+                    retry.textContent = ext.dataset.retry;
+                    retry.addEventListener('click', refresh);
+                    ext.append(retry);
                 }
             }
         }, 350);
