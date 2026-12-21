@@ -40,16 +40,10 @@ class check_updates extends \core\task\scheduled_task {
 
     public function execute() {
         global $CFG;
-        $token = getenv('ASSIGNMENTCLEANER_GITHUB_TOKEN');
-        if (!$token) {
-            unset_config('available', self::COMPONENT);
-            set_config('checkstatus', 'notconfigured', self::COMPONENT);
-            return;
-        }
         require_once($CFG->libdir . '/filelib.php');
         set_config('checkstatus', 'checkfailed', self::COMPONENT);
         $client = new \curl();
-        $client->setHeader(['Authorization: Bearer ' . $token, 'Accept: application/vnd.github+json',
+        $client->setHeader(['Accept: application/vnd.github+json',
             'User-Agent: Moodle-AssignmentCleaner']);
         $result = $client->get('https://api.github.com/repos/' . self::REPO . '/releases', ['per_page' => 100],
             ['CURLOPT_FOLLOWLOCATION' => false, 'CURLOPT_TIMEOUT' => 20, 'CURLOPT_CONNECTTIMEOUT' => 5]);
