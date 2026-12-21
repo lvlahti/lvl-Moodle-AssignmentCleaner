@@ -25,17 +25,18 @@ final class cleaner_test extends \advanced_testcase {
             $fs->create_file_from_string(['contextid' => $context->id, 'component' => 'assignsubmission_file',
                 'filearea' => 'submission_files', 'itemid' => $id, 'filepath' => '/', 'filename' => $name], 'sample');
         }
-        $filter = ['categories' => [$course->category], 'course' => 0,
-            'mode' => 'draft', 'before' => 0, 'minimum' => 0, 'extension' => 'pdf'];
-        $this->assertEmpty(cleaner::scan($filter));
+        $filter = ['courses' => [$course->id], 'types' => ['uploads'],
+            'mode' => 'draft', 'before' => 0, 'minimum' => 0, 'exclude' => ['txt']];
+        $this->assertSame(0, cleaner::scan($filter)['count']);
         $filter['mode'] = 'all';
         $rows = cleaner::scan($filter);
-        $this->assertCount(1, $rows);
-        $this->assertEquals(1, cleaner::remove($filter, cleaner::snapshot($rows)));
-        $this->assertEmpty(cleaner::scan($filter));
+        $this->assertSame(1, $rows['files']);
+        $this->assertEquals(1, cleaner::remove($filter, $rows['snapshot']));
+        $this->assertSame(0, cleaner::scan($filter)['count']);
         $this->assertEquals(1, $DB->get_field('assignsubmission_file', 'numfiles', ['submission' => $id]));
         $this->assertEquals('submitted', $DB->get_field('assign_submission', 'status', ['id' => $id]));
-        $filter['extension'] = '';
-        $this->assertCount(1, cleaner::scan($filter));
+        $this->assertSame(['txt' => 1], cleaner::extensions($filter));
+        $filter['exclude'] = [];
+        $this->assertSame(1, cleaner::scan($filter)['files']);
     }
 }

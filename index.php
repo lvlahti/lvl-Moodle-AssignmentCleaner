@@ -11,53 +11,69 @@ require_capability('local/assignmentcleaner:manage', context_system::instance())
 $t = fn($key) => get_string($key, 'local_assignmentcleaner');
 $url = new moodle_url('/local/assignmentcleaner/index.php');
 $action = optional_param('action', '', PARAM_ALPHA);
-$rows = [];
 $state = $SESSION->local_assignmentcleaner ?? null;
+$filter = ['courses' => [], 'types' => ['uploads'], 'mode' => 'all', 'minimum' => 0, 'before' => 0, 'exclude' => []];
+$date = '';
+$plan = null;
+$extended = has_capability('local/assignmentcleaner:content', context_system::instance());
 if ($action) {
     require_sesskey();
     if (!data_submitted()) {
         throw new invalid_parameter_exception();
     }
-    if ($action === 'preview') {
-        unset($SESSION->local_assignmentcleaner);
+    if (in_array($action, ['preview', 'extensions'], true)) {
         $date = optional_param('before', '', PARAM_RAW_TRIMMED);
         $day = DateTimeImmutable::createFromFormat('!Y-m-d', $date, core_date::get_user_timezone_object());
-        $ext = strtolower(optional_param('extension', '', PARAM_RAW_TRIMMED));
-        if (($date && (!$day || $day->format('Y-m-d') !== $date)) || !preg_match('/^[a-z0-9]{0,15}$/D', $ext)) {
-            throw new invalid_parameter_exception('YYYY-MM-DD / pdf');
+        $ids = required_param('courses', PARAM_RAW);
+        $excluded = json_decode(required_param('exclude', PARAM_RAW), true);
+        if (($date !== '' && (!$day || $day->format('Y-m-d') !== $date)) ||
+                !preg_match('/^[1-9]\d*(,[1-9]\d*)*$/D', $ids) || !is_array($excluded) ||
+                array_filter($excluded, fn($value) => !is_string($value))) {
+            throw new invalid_parameter_exception();
         }
         $filter = [
-            'categories' => array_values(array_unique(required_param_array('categories', PARAM_INT))),
-            'course' => optional_param('course', 0, PARAM_INT),
+            'courses' => array_map('intval', explode(',', $ids)),
+            'types' => array_values(array_unique(required_param_array('types', PARAM_ALPHA))),
             'mode' => required_param('mode', PARAM_ALPHA),
-            'extension' => $ext,
+            'exclude' => array_values($excluded),
             'minimum' => max(0, optional_param('minimum', 0, PARAM_INT)) * 1024,
             'before' => $day ? $day->getTimestamp() : 0,
         ];
-        $rows = cleaner::scan($filter);
-        if ($rows && count($rows) <= cleaner::LIMIT) {
-            $state = $SESSION->local_assignmentcleaner = (object)[
-                'filter' => $filter, 'snapshot' => cleaner::snapshot($rows),
-                'token' => random_string(32), 'expires' => time() + 900,
-            ];
-        }
     } else {
         if (!$state || time() > $state->expires || !hash_equals($state->token, required_param('token', PARAM_ALPHANUM))) {
             throw new moodle_exception('changed', 'local_assignmentcleaner');
         }
         $filter = $state->filter;
-        $date = $filter['before'] ? (new DateTimeImmutable('@' . $filter['before']))->setTimezone(core_date::get_user_timezone_object())->format('Y-m-d') : '';
-        $rows = cleaner::scan($filter);
-        if (cleaner::snapshot($rows) !== $state->snapshot) {
+    }
+    if (array_diff($filter['types'], ['uploads'])) {
+        require_capability('local/assignmentcleaner:content', context_system::instance());
+    }
+    if ($action === 'extensions') {
+        \core\session\manager::write_close();
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode((object)cleaner::extensions($filter), JSON_THROW_ON_ERROR);
+        exit;
+    }
+    $plan = cleaner::scan($filter);
+    if ($action === 'preview') {
+        unset($SESSION->local_assignmentcleaner);
+        if ($plan['count']) {
+            $state = $SESSION->local_assignmentcleaner = (object)[
+                'filter' => $filter, 'snapshot' => $plan['snapshot'],
+                'token' => random_string(32), 'expires' => time() + 900,
+            ];
+        }
+    } else {
+        if (!hash_equals($state->snapshot, $plan['snapshot'])) {
             throw new moodle_exception('changed', 'local_assignmentcleaner');
         }
-        if ($action === 'queue' && required_param('confirm', PARAM_RAW) === 'DELETE ' . count($rows)
+        if ($action === 'queue' && required_param('confirm', PARAM_RAW) === 'DELETE ' . $plan['count']
                 && required_param('backup', PARAM_BOOL)) {
-            unset($SESSION->local_assignmentcleaner);
             $task = new \local_assignmentcleaner\task\cleanup();
             $task->set_userid($USER->id);
             $task->set_custom_data(['filter' => $filter, 'snapshot' => $state->snapshot, 'expires' => time() + 3600]);
             \core\task\manager::queue_adhoc_task($task);
+            unset($SESSION->local_assignmentcleaner);
             redirect($url, $t('queued'));
         }
         if ($action !== 'export') {
@@ -65,17 +81,17 @@ if ($action) {
         }
     }
 }
-$headers = array_map($t, ['course', 'activity', 'submission', 'attempt', 'status', 'file', 'size', 'modified']);
-$data = [];
-foreach ($rows as $r) {
-    $data[] = [$r->fullname, $r->activity, $r->submission, $r->attemptnumber + 1, $r->status, $r->filename,
-        $r->filesize, userdate($r->timemodified)];
+$headers = array_map($t, array_merge(['branch', 'course', 'files', 'size'], $filter['types']));
+$records = [];
+foreach ($plan['summary'] ?? [] as $line) {
+    $records[] = array_merge([$line['branch'], $line['course'], $line['files'], $line['size']],
+        array_map(fn($type) => $line['counts'][$type] ?? 0, $filter['types']));
 }
 if ($action === 'export') {
-    $records = array_map(fn($row) => (object)array_combine(array_keys($headers), $row), $data);
-    \core\dataformat::download_data('assignment-files', 'excel', $headers, $records);
+    \core\dataformat::download_data('assignment-summary', 'excel', $headers, $records);
     exit;
 }
+$PAGE->requires->js_init_code(file_get_contents(__DIR__ . '/tree.js'));
 echo $OUTPUT->header();
 echo $OUTPUT->heading($t('pluginname'));
 if (is_siteadmin()) {
@@ -90,78 +106,86 @@ if (is_siteadmin()) {
             get_string('newversion', 'local_assignmentcleaner', s($config->available))), 'info');
     }
 }
+
 echo $OUTPUT->notification($t('warning'), 'warning');
-$filter = $filter ?? [];
-$categories = [];
+$start = '<form method="post" action="' . $url->out() . '"><input type="hidden" name="sesskey" value="' . sesskey() . '">';
+echo str_replace('<form ', '<form id="ac-filter" ', $start);
+echo '<input type="hidden" name="courses"><input type="hidden" name="exclude" value="' .
+    s(json_encode($filter['exclude'])) . '">';
+$categories = $courses = [];
 foreach ($DB->get_records('course_categories', null, 'sortorder', 'id,name,parent,visible') as $cat) {
     $categories[$cat->parent][] = $cat;
 }
-$tree = function($parent) use (&$tree, $categories, $filter, $t) {
+foreach ($DB->get_records_select('course', 'id <> ?', [SITEID], 'sortorder', 'id,fullname,category,visible,shortname') as $course) {
+    $courses[$course->category][] = $course;
+}
+$selected = array_flip($filter['courses']);
+$tree = function($parent) use (&$tree, $categories, $courses, $selected, $t) {
     echo '<ul class="list-unstyled mx-3">';
     foreach ($categories[$parent] ?? [] as $cat) {
-        $branch = isset($categories[$cat->id]);
-        echo '<li class="my-1">';
-        if ($branch) {
-            echo '<details open><summary>';
-        }
-        $checked = in_array($cat->id, $filter['categories'] ?? []) ? 'checked' : '';
-        echo '<label><input type="checkbox" name="categories[]" value="' . (int)$cat->id . '" ' . $checked . '> ' .
-            format_string($cat->name) . ' (#' . (int)$cat->id . ')' . ($cat->visible ? '' : ' 👁‍🗨') . '</label>';
-        if ($branch) {
-            echo ' <button type="button" class="btn btn-sm btn-outline-secondary" data-branch="1">' .
-                $t('children') . '</button></summary>';
-            $tree($cat->id);
-            echo '</details>';
-        }
-        echo '</li>';
+        echo '<li class="my-2"><details><summary><label><input type="checkbox" data-branch> ' .
+            format_string($cat->name) . ($cat->visible ? '' : ' · ' . $t('hiddenitem')) . '</label></summary>';
+        $tree($cat->id);
+        echo '</details></li>';
+    }
+    foreach ($courses[$parent] ?? [] as $course) {
+        echo '<li><label><input type="checkbox" data-course value="' . (int)$course->id . '" ' .
+            (isset($selected[$course->id]) ? 'checked' : '') . '> ' . format_string($course->fullname) .
+            ' <small class="text-muted">' . s($course->shortname) . ($course->visible ? '' : ' · ' . $t('hiddenitem')) .
+            '</small></label></li>';
     }
     echo '</ul>';
 };
-$PAGE->requires->js_init_code("document.querySelectorAll('[data-branch]').forEach(function(button) {
-    button.addEventListener('click', function(event) {
-        event.preventDefault();
-        var boxes = Array.from(button.closest('details').querySelectorAll('input[type=checkbox]'));
-        var value = !boxes.every(function(box) {return box.checked;});
-        boxes.forEach(function(box) {box.checked = value;});
-        boxes[0].dispatchEvent(new Event('input', {bubbles:true}));
-    });
-});");
-$start = '<form method="post" action="' . $url->out() . '"><input type="hidden" name="sesskey" value="' . sesskey() . '">';
-echo str_replace('<form ', '<form id="cleaner-filters" ', $start);
-echo '<fieldset class="border p-2 mb-3" style="max-height:22rem;overflow:auto"><legend>' . $t('category') . '</legend>';
+echo '<div class="row"><div class="col-lg-6"><fieldset class="border rounded p-3 mb-3"><legend>' .
+    $t('category') . ' · <span id="ac-count"></span> ' . $t('courses') . '</legend><div style="max-height:30rem;overflow:auto">';
 $tree(0);
-echo '</fieldset>';
-echo html_writer::label($t('mode'), 'menumode');
-echo html_writer::select(['draft' => $t('draft'), 'older' => $t('older'), 'all' => $t('all')],
-    'mode', $filter['mode'] ?? 'draft', false);
-foreach (['course' => 'number', 'before' => 'date', 'extension' => 'text', 'minimum' => 'number'] as $key => $type) {
-    $value = $key === 'before' ? ($date ?? '') : ($filter[$key] ?? '');
-    if ($key === 'minimum' && $value !== '') {
-        $value /= 1024;
+echo '</div></fieldset></div><div class="col-lg-6"><h3>' . $t('targets') . '</h3>';
+foreach (cleaner::GROUPS as $group => $types) {
+    echo '<fieldset class="border rounded mb-2 p-2"><legend class="h5">' . $t($group) . '</legend>';
+    foreach ($types as $type) {
+        echo '<label class="mx-2"><input type="checkbox" name="types[]" value="' . $type . '" ' .
+            (in_array($type, $filter['types']) ? 'checked' : '') . (!$extended && $type !== 'uploads' ? ' disabled' : '') .
+            '> ' . $t($type) . '</label>';
     }
-    echo '<div class="my-2"><label>' . $t($key . 'filter') . ' <input class="form-control" type="' .
-        $type . '" name="' . $key . '" value="' . s((string)$value) . '"></label></div>';
+    echo '</fieldset>';
 }
-echo '<button class="btn btn-primary" name="action" value="preview">' . $t('preview') . '</button></form>';
-if (count($rows) > cleaner::LIMIT) {
-    echo $OUTPUT->notification($t('limit'), 'warning');
-} else if ($rows) {
-    echo $OUTPUT->heading(count($rows) . ' ' . $t('files') . ' / ' . display_size(array_sum(array_column($rows, 'filesize'))), 3);
+echo '</div></div>';
+echo '<div class="d-flex flex-wrap align-items-end mb-3"><label class="mx-2">' . $t('mode') . '<br>';
+echo html_writer::select(['draft' => $t('draft'), 'older' => $t('older'), 'all' => $t('all')],
+    'mode', $filter['mode'], false) . '</label>';
+foreach (['before' => 'date', 'minimum' => 'number'] as $key => $type) {
+    $value = $key === 'before' ? $date : $filter['minimum'] / 1024;
+    echo '<label class="mx-2">' . $t($key . 'filter') . '<input class="form-control" type="' .
+        $type . '" name="' . $key . '" value="' . s((string)$value) . '"' . ($key === 'minimum' ? ' min="0"' : '') . '></label>';
+}
+echo '</div><fieldset class="border rounded p-3 mb-3"><legend>' . $t('exclude') . '</legend>';
+echo '<div id="ac-ext" aria-live="polite" data-empty="' . s($t('noext')) . '" data-loading="' . s($t('loading')) .
+    '" data-failed="' . s($t('failed')) . '" data-none="' . s($t('nosuffix')) . '"></div></fieldset>';
+echo '<button class="btn btn-primary" disabled id="ac-preview" name="action" value="preview">' .
+    $t('preview') . '</button></form>';
+if ($plan) {
+    echo '<section id="ac-results" class="mt-4"><h3>' . $t('preview') . ' · ' . $plan['count'] . ' ' . $t('items') .
+        ' · ' . $plan['files'] . ' ' . $t('files') . ' · ' . display_size($plan['bytes']) . '</h3>';
+    echo html_writer::div($t('exclude') . ' — ' . s(implode(', ', array_map(fn($e) => $e === '' ?
+        $t('nosuffix') : $e, $filter['exclude'])) ?: '—'), 'mb-2');
     $table = new html_table();
+    $headers[3] = $t('volume');
     $table->head = $headers;
-    $table->data = array_map(fn($row) => array_map('s', $row), $data);
+    foreach ($records as $record) {
+        $record[3] = display_size($record[3]);
+        $table->data[] = array_map('s', $record);
+    }
     echo '<div class="table-responsive">' . html_writer::table($table) . '</div>';
-    $form = $start . '<input type="hidden" name="token" value="' . s($state->token) . '">';
-    echo $form . '<button class="btn btn-secondary" name="action" value="export">Excel</button></form>';
-    $PAGE->requires->js_init_code("document.getElementById('cleaner-filters').addEventListener('input', function() {
-        document.getElementById('cleaner-delete').hidden = true;
-    });");
-    echo str_replace('<form ', '<form id="cleaner-delete" ', $form) .
-        '<p><label><input required type="checkbox" name="backup" value="1"> ' . $t('backup') . '</label></p>';
-    $phrase = 'DELETE ' . count($rows);
-    echo '<label>' . $t('confirm') . ' <bdi>' . $phrase . '</bdi> <input required dir="ltr" name="confirm" pattern="' .
-        $phrase . '"></label> <button class="btn btn-danger" name="action" value="queue">' . $t('queue') . '</button></form>';
-} else if ($action) {
-    echo $OUTPUT->notification($t('empty'), 'info');
+    if ($plan['count']) {
+        $form = $start . '<input type="hidden" name="token" value="' . s($state->token) . '">';
+        echo $form . '<button class="btn btn-secondary" name="action" value="export">Excel</button></form>';
+        echo $form . '<p><label><input required type="checkbox" name="backup" value="1"> ' . $t('backup') . '</label></p>';
+        $phrase = 'DELETE ' . $plan['count'];
+        echo '<label>' . $t('confirm') . ' <bdi>' . $phrase . '</bdi> <input required dir="ltr" name="confirm" pattern="' .
+            $phrase . '"></label> <button class="btn btn-danger" name="action" value="queue">' . $t('queue') . '</button></form>';
+    } else {
+        echo $OUTPUT->notification($t('empty'), 'info');
+    }
+    echo '</section>';
 }
 echo $OUTPUT->footer();
