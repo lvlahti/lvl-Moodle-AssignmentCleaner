@@ -78,6 +78,18 @@ if ($action === 'export') {
 }
 echo $OUTPUT->header();
 echo $OUTPUT->heading($t('pluginname'));
+if (is_siteadmin()) {
+    $config = get_config('local_assignmentcleaner');
+    $installed = core_plugin_manager::instance()->get_plugin_info('local_assignmentcleaner')->release;
+    $status = $config->checkstatus ?? 'pendingcheck';
+    $last = empty($config->lastchecked) ? '' : ' · ' . userdate($config->lastchecked);
+    echo html_writer::div('Assignment Cleaner ' . s($installed) . ' · ' . $t($status) . $last, 'small mb-2');
+    if (!empty($config->available) && version_compare($config->available, $installed, '>')) {
+        $link = \local_assignmentcleaner\task\check_updates::link($config->available);
+        echo $OUTPUT->notification(html_writer::link($link,
+            get_string('newversion', 'local_assignmentcleaner', s($config->available))), 'info');
+    }
+}
 echo $OUTPUT->notification($t('warning'), 'warning');
 $filter = $filter ?? [];
 $categories = [];
