@@ -71,7 +71,7 @@ if ($action) {
     if (!data_submitted()) {
         throw new invalid_parameter_exception();
     }
-    if (in_array($action, ['preview', 'extensions'], true)) {
+    if (in_array($action, ['preview', 'extensions', 'rankexport'], true)) {
         $date = optional_param('before', '', PARAM_RAW_TRIMMED);
         try {
             $cutoff = filters::cutoff($date, core_date::get_user_timezone_object());
@@ -116,6 +116,12 @@ if ($action) {
     if (array_diff($filter['types'], ['uploads'])) {
         require_capability('local/assignmentcleaner:content', context_system::instance());
     }
+    if ($action === 'rankexport') {
+        \core\session\manager::write_close();
+        \core_php_time_limit::raise(0);
+        \local_assignmentcleaner\rankbook::download(report::build($filter, null, 0, true));
+        exit;
+    }
     $stream = in_array($action, ['extensions', 'preview'], true) && optional_param('stream', false, PARAM_BOOL);
     $tick = null;
     if ($stream) {
@@ -140,7 +146,7 @@ if ($action) {
         if (!$stream) {
             header('Content-Type: application/json; charset=utf-8');
         }
-        echo json_encode(report::build($filter, $tick), JSON_THROW_ON_ERROR);
+        echo json_encode(report::build($filter, $tick, optional_param('allranks', false, PARAM_BOOL) ? 0 : 100), JSON_THROW_ON_ERROR);
         exit;
     }
     $storage = $action === 'preview' ? new \local_assignmentcleaner\storage() : null;
@@ -367,11 +373,15 @@ echo '<section class="border rounded p-3 mb-3" id="ac-live" hidden><h4>' . $t('l
     '" style="max-height:24rem;overflow:auto"></div></details>' .
     '<div id="ac-focus" hidden><strong></strong> <button type="button" class="btn btn-link">' . $t('resetfocus') .
     '</button></div><details><summary>' . $t('topusage') . '</summary><p class="small">' . $t('tophelp') . '</p>' .
-    '<select id="ac-ranking" aria-label="' . $t('topusage') . '" class="form-select w-auto mb-2">';
+    '<div class="d-flex flex-wrap align-items-center gap-2 mb-2"><select id="ac-ranking" aria-label="' . $t('topusage') . '" class="form-select w-auto mb-2">';
 foreach (report::GROUPS as $key) {
     echo '<option value="' . $key . '">' . $t($key) . '</option>';
 }
-echo '</select><div class="table-responsive"><table class="table table-sm"><thead><tr><th>' . $t('rankname') .
+echo '</select><label class="d-flex align-items-center mx-2">' . $t('ranklimit') .
+    '<select class="form-select w-auto mx-2" id="ac-limit"><option>20</option><option>50</option><option>100</option>' .
+    '<option value="0">' . $t('rankall') . '</option></select></label>' .
+    '<button class="btn btn-outline-success mb-2" type="button" id="ac-rankexport">' . $t('rankexcel') .
+    '</button></div><div class="table-responsive" style="max-height:60vh"><table class="table table-sm"><thead><tr><th>' . $t('rankname') .
     '</th><th>' . $t('filecount') . '</th><th>' . $t('volume') . '</th><th>' . $t('selectrow') . '</th></tr></thead>' .
     '<tbody id="ac-ranks" data-select="' . s($t('selectrow')) . '"></tbody></table></div></details></section>';
 echo '<button class="btn btn-primary" disabled id="ac-preview" name="action" value="preview">' .

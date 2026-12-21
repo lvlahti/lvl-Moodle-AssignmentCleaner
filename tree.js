@@ -122,10 +122,41 @@
         refresh();
     }
     focus.querySelector('button').onclick = () => setFocus('', null);
+    const limit = document.getElementById('ac-limit');
+    let complete = false;
+    let renderId = 0;
+    document.getElementById('ac-rankexport').onclick = () => {
+        const post = document.createElement('form');
+        post.method = 'post';
+        post.action = form.getAttribute('action');
+        const data = new FormData(form);
+        data.set('action', 'rankexport');
+        for (const [name, value] of data) {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = name;
+            input.value = value;
+            post.append(input);
+        }
+        document.body.append(post);
+        post.submit();
+        post.remove();
+    };
+    limit.onchange = () => {
+        if (limit.value === '0' && !complete) {
+            refresh(true);
+        } else {
+            renderRanks();
+        }
+    };
     function renderRanks() {
         ranks.replaceChildren();
         const group = ranking.value;
-        for (const entry of groups[group] || []) {
+        const entries = groups[group] || [];
+        const count = Math.min(Number(limit.value) || entries.length, entries.length);
+        const id = ++renderId;
+        let offset = 0;
+        function append(entry) {
             const tr = ranks.insertRow();
             for (const value of [entry.label, entry.files, entry.size]) {
                 tr.insertCell().textContent = value;
@@ -138,7 +169,14 @@
             pick.disabled = Boolean(form.elements.group.value);
             tr.insertCell().append(pick);
         }
-        if (!ranks.rows.length) {
+        function batch() {
+            if (id !== renderId) return;
+            const end = Math.min(count, offset + 250);
+            while (offset < end) append(entries[offset++]);
+            if (offset < count) requestAnimationFrame(batch);
+        }
+        batch();
+        if (!count) {
             const cell = ranks.insertRow().insertCell();
             cell.colSpan = 4;
             cell.textContent = ext.dataset.empty;
@@ -286,6 +324,7 @@
         }
     }
     function refresh(keepExtensions = false) {
+        renderId++;
         controller?.abort();
         meter.hidden = true;
         const current = ++revision;
@@ -312,6 +351,7 @@
         timer = setTimeout(async function() {
             const data = new FormData(form);
             data.set('action', 'extensions');
+            data.set('allranks', limit.value === '0' ? '1' : '0');
             data.set('exclude', JSON.stringify(Array.from(excluded)));
             try {
                 const counts = await request(data);
@@ -343,6 +383,7 @@
                     ext.textContent = ext.dataset.empty;
                 }
                 form.elements.exclude.value = JSON.stringify(names.filter(name => excluded.has(name)));
+                complete = data.get('allranks') === '1';
                 renderStats(counts);
                 button.disabled = false;
             } catch (error) {
@@ -359,7 +400,7 @@
         }, 350);
     }
     form.addEventListener('input', function(event) {
-        if (event.target === ranking) {
+        if (event.target === ranking || event.target === limit) {
             return;
         }
         if (results) {
