@@ -31,6 +31,16 @@ final class cleaner_test extends \advanced_testcase {
         $filter['mode'] = 'all';
         $rows = cleaner::scan($filter);
         $this->assertSame(1, $rows['files']);
+        $this->assertSame($rows['snapshot'], $rows['parts'][0]['snapshot']);
+        $report = report::build($filter);
+        $this->assertCount(5, $report['stats']);
+        foreach (report::GROUPS as $group) {
+            $this->assertCount(1, $report['groups'][$group]);
+            $top = $report['groups'][$group][0];
+            $preview = cleaner::scan(['group' => $group, 'keys' => [$top['key']]] + $filter);
+            $this->assertSame($top['bytes'], $preview['bytes']);
+            $this->assertSame(1, $preview['files']);
+        }
         $this->assertEquals(1, cleaner::remove($filter, $rows['snapshot']));
         $this->assertSame(0, cleaner::scan($filter)['count']);
         $this->assertEquals(1, $DB->get_field('assignsubmission_file', 'numfiles', ['submission' => $id]));

@@ -132,7 +132,9 @@ final class cleaner {
                 }
                 $row->kind = $type;
                 $row->course = $course;
-                yield $row;
+                if (empty($filter['group']) || report::matches($row, $filter)) {
+                    yield $row;
+                }
             }
         } while (count($page) === 250);
     }
@@ -142,14 +144,17 @@ final class cleaner {
             throw new \invalid_parameter_exception('types');
         }
         $digest = hash_init('sha256');
-        $summary = [];
+        $summary = $parts = [];
         $count = $bytes = $files = 0;
         foreach (self::courses($filter['courses']) as $course) {
+            $part = hash_init('sha256');
+            hash_update($part, serialize($course));
             hash_update($digest, serialize($course));
             $line = ['branch' => $course->branch, 'course' => $course->fullname . ' (' . $course->shortname . ')',
                 'files' => 0, 'size' => 0, 'counts' => []];
             foreach ($filter['types'] as $type) {
                 foreach (self::items($course->id, $type, $filter) as $row) {
+                    hash_update($part, serialize($row));
                     hash_update($digest, serialize($row));
                     $count++;
                     $line['counts'][$type] = ($line['counts'][$type] ?? 0) + 1;
@@ -164,10 +169,14 @@ final class cleaner {
                     }
                 }
             }
+            if ($line['counts']) {
+                $parts[] = ['id' => (int)$course->id, 'name' => $course->fullname, 'snapshot' => hash_final($part),
+                    'count' => array_sum($line['counts']), 'files' => $line['files'], 'bytes' => $line['size']];
+            }
             $summary[] = $line;
         }
         $snapshot = hash_final($digest);
-        return compact('snapshot', 'summary', 'count', 'files', 'bytes');
+        return compact('snapshot', 'summary', 'parts', 'count', 'files', 'bytes');
     }
 
     public static function extensions(array $filter): array {
@@ -248,7 +257,7 @@ final class cleaner {
         }
     }
 
-    public static function remove(array $filter, string $snapshot): int {
+    public static function remove(array $filter, string $snapshot, ?callable $update = null): int {
         global $DB;
         $lock = \core\lock\lock_config::get_lock_factory('local_assignmentcleaner')->get_lock('delete', 10);
         if (!$lock) {
@@ -272,10 +281,18 @@ final class cleaner {
             rewind($stream);
             $transaction = $DB->start_delegated_transaction();
             try {
-                $done = 0;
+                $done = $files = $bytes = 0;
                 while (($line = fgets($stream)) !== false) {
-                    self::apply(json_decode($line, false, 512, JSON_THROW_ON_ERROR));
+                    $row = json_decode($line, false, 512, JSON_THROW_ON_ERROR);
+                    self::apply($row);
                     $done++;
+                    if (isset($row->filename)) {
+                        $files++;
+                        $bytes += $row->filesize;
+                    }
+                    if ($update) {
+                        $update($done, $files, $bytes);
+                    }
                 }
                 if ($done !== $plan['count']) {
                     throw new \moodle_exception('changed', 'local_assignmentcleaner');

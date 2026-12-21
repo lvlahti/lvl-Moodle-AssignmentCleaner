@@ -3,6 +3,8 @@
 
 use local_assignmentcleaner\cleaner;
 use local_assignmentcleaner\filters;
+use local_assignmentcleaner\report;
+use local_assignmentcleaner\progress;
 use local_assignmentcleaner\updater;
 
 require_once(__DIR__ . '/../../config.php');
@@ -21,6 +23,41 @@ if ($action === 'checkupdate') {
     }
     updater::refresh();
     redirect($url);
+}
+$job = optional_param('job', '', PARAM_ALPHANUM);
+$jobs = $SESSION->acjobs ?? [];
+if (!$job && $jobs) {
+    $job = array_key_last($jobs);
+}
+$active = $jobs[$job] ?? null;
+if ($active && $active['owner'] !== (int)$USER->id) {
+    $active = null;
+}
+if (in_array($action, ['track', 'pause', 'resume'], true)) {
+    require_sesskey();
+    if (!$active || !data_submitted()) {
+        throw new moodle_exception('changed', 'local_assignmentcleaner');
+    }
+    $state = progress::state($job);
+    if ($action === 'pause' && in_array($state['status'], ['waiting', 'running', 'checking'], true)) {
+        $state = progress::state($job, ['pause' => true]);
+    }
+    if ($action === 'resume' && $state['status'] === 'paused') {
+        $active['expires'] = time() + 3600;
+        $state = progress::state($job, ['status' => 'waiting', 'pause' => false]);
+        try {
+            progress::enqueue($active);
+        } catch (Throwable $e) {
+            progress::state($job, ['status' => 'paused', 'pause' => true]);
+            throw $e;
+        }
+    }
+    $state['label'] = $t($state['pause'] && in_array($state['status'], ['waiting', 'running', 'checking'], true)
+        ? 'pausing' : $state['status']);
+    $state['volume'] = display_size($state['bytes'] + ($state['partialbytes'] ?? 0)) . ' / ' . display_size($state['totalbytes']);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($state, JSON_THROW_ON_ERROR);
+    exit;
 }
 $state = $SESSION->local_assignmentcleaner ?? null;
 $filter = ['courses' => [], 'types' => ['uploads'], 'mode' => 'all', 'minimum' => 0, 'before' => 0, 'exclude' => []];
@@ -55,7 +92,14 @@ if ($action) {
                 array_filter($excluded, fn($value) => !is_string($value))) {
             throw new invalid_parameter_exception();
         }
+        $group = optional_param('group', '', PARAM_ALPHA);
+        $keys = json_decode(optional_param('keys', '[]', PARAM_RAW), true);
+        if (!is_array($keys) || ($group !== '' && (!in_array($group, report::GROUPS, true) ||
+                count($keys) !== 1 || !is_string($keys[0] ?? null)))) {
+            throw new invalid_parameter_exception();
+        }
         $filter = [
+            'group' => $group, 'keys' => $keys, 'focusname' => optional_param('focusname', '', PARAM_RAW),
             'courses' => array_map('intval', explode(',', $ids)),
             'types' => array_values(array_unique(required_param_array('types', PARAM_ALPHA))),
             'mode' => required_param('mode', PARAM_ALPHA),
@@ -75,7 +119,7 @@ if ($action) {
     if ($action === 'extensions') {
         \core\session\manager::write_close();
         header('Content-Type: application/json; charset=utf-8');
-        echo json_encode(['extensions' => (object)cleaner::extensions($filter)], JSON_THROW_ON_ERROR);
+        echo json_encode(report::build($filter), JSON_THROW_ON_ERROR);
         exit;
     }
     $plan = cleaner::scan($filter);
@@ -93,10 +137,7 @@ if ($action) {
         }
         if ($action === 'queue' && required_param('confirm', PARAM_RAW) === 'DELETE ' . $plan['count']
                 && required_param('backup', PARAM_BOOL)) {
-            $task = new \local_assignmentcleaner\task\cleanup();
-            $task->set_userid($USER->id);
-            $task->set_custom_data(['filter' => $filter, 'snapshot' => $state->snapshot, 'expires' => time() + 3600]);
-            \core\task\manager::queue_adhoc_task($task);
+            progress::start($filter, $plan);
             unset($SESSION->local_assignmentcleaner);
             redirect($url, $t('queued'));
         }
@@ -172,6 +213,26 @@ JS
     echo '</section>';
 }
 
+if ($active) {
+    if (count($jobs) > 1) {
+        foreach (array_reverse($jobs, true) as $key => $entry) {
+            $link = new moodle_url($url, ['job' => $key]);
+            $label = userdate($entry['expires'] - 3600, '%H:%M:%S') . ' · ' . s($entry['parts'][0]['name']);
+            echo html_writer::link($link, $label, ['class' => 'btn btn-sm mx-1 ' .
+                ($job === $key ? 'btn-primary' : 'btn-outline-secondary')]);
+        }
+    }
+    echo '<section class="border rounded p-3 my-3" id="ac-job" data-job="' . s($job) . '">' .
+        '<h4>' . $t('progress') . '</h4><div aria-live="polite" id="ac-status" data-error="' . s($t('trackerror')) . '"></div>' .
+        '<progress class="w-100 my-2" max="100" value="0"></progress><div class="d-flex flex-wrap">';
+    foreach (['coursecount', 'filecount', 'totalvolume', 'items', 'errors'] as $metric) {
+        echo '<div class="mx-2">' . $t($metric) . ' <bdi id="ac-' . $metric . '"></bdi></div>';
+    }
+    foreach (['pause', 'resume'] as $control) {
+        echo '<button type="button" hidden class="btn btn-secondary mx-2" id="ac-' . $control . '">' . $t($control) . '</button>';
+    }
+    echo '</div><small>' . $t('pausehelp') . '</small></section>';
+}
 echo $OUTPUT->notification($t('warning'), 'warning');
 $start = '<form method="post" action="' . $url->out() . '"><input type="hidden" name="sesskey" value="' . sesskey() . '">';
 echo str_replace('<form ', '<form id="ac-filter" ', $start);
@@ -234,6 +295,20 @@ echo '<div class="col-lg-4"><label for="ac-size">' . $t('minimumfilter') . '</la
 echo '</div><fieldset class="border rounded p-3 mb-3"><legend>' . $t('exclude') . '</legend>';
 echo '<div id="ac-ext" aria-live="polite" data-empty="' . s($t('noext')) . '" data-loading="' . s($t('loading')) .
     '" data-retry="' . s($t('retry')) . '" data-failed="' . s($t('failed')) . '" data-none="' . s($t('nosuffix')) . '"></div></fieldset>';
+echo '<input type="hidden" name="group" value="' . s($filter['group'] ?? '') . '">' .
+    '<input type="hidden" name="keys" value="' . s(json_encode($filter['keys'] ?? [])) . '">' .
+    '<input type="hidden" name="focusname" value="' . s($filter['focusname'] ?? '') . '">';
+echo '<section class="border rounded p-3 mb-3" id="ac-live" hidden><h4>' . $t('livestats') . '</h4>' .
+    '<div id="ac-stats" class="d-flex flex-wrap mb-3" aria-live="polite"></div>' .
+    '<div id="ac-focus" hidden><strong></strong> <button type="button" class="btn btn-link">' . $t('resetfocus') .
+    '</button></div><details><summary>' . $t('topusage') . '</summary><p class="small">' . $t('tophelp') . '</p>' .
+    '<select id="ac-ranking" aria-label="' . $t('topusage') . '" class="form-select w-auto mb-2">';
+foreach (report::GROUPS as $key) {
+    echo '<option value="' . $key . '">' . $t($key) . '</option>';
+}
+echo '</select><div class="table-responsive"><table class="table table-sm"><thead><tr><th>' . $t('rankname') .
+    '</th><th>' . $t('filecount') . '</th><th>' . $t('volume') . '</th><th>' . $t('selectrow') . '</th></tr></thead>' .
+    '<tbody id="ac-ranks" data-select="' . s($t('selectrow')) . '"></tbody></table></div></details></section>';
 echo '<button class="btn btn-primary" disabled id="ac-preview" name="action" value="preview">' .
     $t('preview') . '</button></form>';
 if ($plan) {
@@ -241,6 +316,10 @@ if ($plan) {
         ' · ' . $plan['files'] . ' ' . $t('files') . ' · ' . display_size($plan['bytes']) . '</h3>';
     echo html_writer::div($t('exclude') . ' — ' . s(implode(', ', array_map(fn($e) => $e === '' ?
         $t('nosuffix') : $e, $filter['exclude'])) ?: '—'), 'mb-2');
+    if (!empty($filter['group'])) {
+        echo html_writer::div($t($filter['group']) . ' — ' . s($filter['focusname']), 'alert alert-info');
+    }
+    echo html_writer::div($t('pausehelp'), 'small mb-2');
     $table = new html_table();
     $headers[3] = $t('volume');
     $table->head = $headers;

@@ -12,7 +12,14 @@ class cleanup extends \core\task\adhoc_task {
                 (array_diff($data->filter->types, ['uploads']) && !has_capability('local/assignmentcleaner:content',
                     \context_system::instance(), $this->get_userid())) || time() > $data->expires || !has_capability('local/assignmentcleaner:manage',
                 \context_system::instance(), $this->get_userid())) {
+            if (!empty($data->job)) {
+                \local_assignmentcleaner\progress::state($data->job, ['status' => 'expired']);
+            }
             mtrace('Assignment Cleaner: cancelled (expired or permission revoked).');
+            return;
+        }
+        if (!empty($data->job)) {
+            \local_assignmentcleaner\progress::run($data);
             return;
         }
         try {

@@ -84,11 +84,117 @@
     document.getElementById('ac-today').addEventListener('click', () => choose(iso(...today)));
     clear.addEventListener('click', () => choose(''));
     displayDate();
+    const live = document.getElementById('ac-live');
+    const stats = document.getElementById('ac-stats');
+    const ranks = document.getElementById('ac-ranks');
+    const ranking = document.getElementById('ac-ranking');
+    const focus = document.getElementById('ac-focus');
+    let groups = {};
+    function setFocus(group, entry) {
+        form.elements.group.value = group;
+        form.elements.keys.value = JSON.stringify(entry ? [entry.key] : []);
+        form.elements.focusname.value = entry ? entry.label : '';
+        if (results) {
+            results.hidden = true;
+        }
+        refresh();
+    }
+    focus.querySelector('button').onclick = () => setFocus('', null);
+    function renderRanks() {
+        ranks.replaceChildren();
+        const group = ranking.value;
+        for (const entry of groups[group] || []) {
+            const tr = ranks.insertRow();
+            for (const value of [entry.label, entry.files, entry.size]) {
+                tr.insertCell().textContent = value;
+            }
+            const pick = document.createElement('button');
+            pick.type = 'button';
+            pick.className = 'btn btn-sm btn-outline-primary';
+            pick.textContent = ranks.dataset.select;
+            pick.onclick = () => setFocus(group, entry);
+            pick.disabled = Boolean(form.elements.group.value);
+            tr.insertCell().append(pick);
+        }
+        if (!ranks.rows.length) {
+            const cell = ranks.insertRow().insertCell();
+            cell.colSpan = 4;
+            cell.textContent = ext.dataset.empty;
+        }
+    }
+    ranking.onchange = renderRanks;
+    function renderStats(data) {
+        stats.replaceChildren();
+        for (const [name, value] of Object.entries(data.stats)) {
+            const line = document.createElement('div');
+            line.className = 'flex-fill border rounded p-2 m-1';
+            const number = document.createElement('strong');
+            number.className = 'd-block h5 mt-1';
+            number.textContent = value;
+            line.append(name, number);
+            stats.append(line);
+        }
+        groups = data.groups;
+        focus.hidden = !form.elements.group.value;
+        focus.querySelector('strong').textContent = form.elements.focusname.value;
+        renderRanks();
+        live.hidden = false;
+    }
+    const job = document.getElementById('ac-job');
+    if (job) {
+        const pause = document.getElementById('ac-pause');
+        const resume = document.getElementById('ac-resume');
+        let poll;
+        let busy = false;
+        async function track(action) {
+            if (busy) {
+                return;
+            }
+            busy = true;
+            clearTimeout(poll);
+            const data = new FormData();
+            data.set('action', action);
+            data.set('job', job.dataset.job);
+            data.set('sesskey', form.elements.sesskey.value);
+            const status = document.getElementById('ac-status');
+            try {
+                const response = await fetch(form.getAttribute('action'), {method:'POST', body:data});
+                const state = await response.json();
+                const done = state.done + (state.inprogress || 0);
+                const percent = state.status === 'finished' ? 100 : Math.min(99, Math.floor(100 * done / state.total));
+                job.querySelector('progress').value = percent;
+                status.textContent = [state.label, percent + '%', state.current].filter(Boolean).join(' · ');
+                const numbers = {
+                    coursecount: state.courses + ' / ' + state.totalcourses,
+                    filecount: (state.files + (state.partialfiles || 0)) + ' / ' + state.totalfiles,
+                    totalvolume: state.volume, items: done + ' / ' + state.total, errors: state.errors
+                };
+                for (const [key, value] of Object.entries(numbers)) {
+                    document.getElementById('ac-' + key).textContent = value;
+                }
+                const working = ['waiting','checking','running'].includes(state.status);
+                pause.hidden = !working || state.pause;
+                resume.hidden = state.status !== 'paused';
+                if (working) {
+                    poll = setTimeout(() => track('track'), 2500);
+                }
+            } catch (error) {
+                status.textContent = status.dataset.error;
+                poll = setTimeout(() => track('track'), 10000);
+            } finally {
+                busy = false;
+            }
+        }
+        pause.onclick = () => track('pause');
+        resume.onclick = () => track('resume');
+        track('track');
+    }
     let timer;
     let revision = 0;
-    function refresh() {
+    function refresh(keepExtensions = false) {
         const current = ++revision;
         clearTimeout(timer);
+        live.hidden = true;
         button.disabled = true;
         for (const box of branches) {
             const children = Array.from(box.closest('details').querySelectorAll('[data-course]'));
@@ -104,10 +210,13 @@
             ext.textContent = ext.dataset.empty;
             return;
         }
-        ext.textContent = ext.dataset.loading;
+        if (keepExtensions !== true) {
+            ext.textContent = ext.dataset.loading;
+        }
         timer = setTimeout(async function() {
             const data = new FormData(form);
             data.set('action', 'extensions');
+            data.set('exclude', JSON.stringify(Array.from(excluded)));
             try {
                 const response = await fetch(form.getAttribute('action'), {method: 'POST', body: data});
                 const counts = await response.json();
@@ -139,6 +248,7 @@
                     ext.textContent = ext.dataset.empty;
                 }
                 form.elements.exclude.value = JSON.stringify(names.filter(name => excluded.has(name)));
+                renderStats(counts);
                 button.disabled = false;
             } catch (error) {
                 if (current === revision) {
@@ -154,6 +264,9 @@
         }, 350);
     }
     form.addEventListener('input', function(event) {
+        if (event.target === ranking) {
+            return;
+        }
         if (results) {
             results.hidden = true;
         }
@@ -167,6 +280,7 @@
             }
             form.elements.exclude.value = JSON.stringify(Array.from(
                 ext.querySelectorAll('input:checked'), item => item.dataset.suffix));
+            refresh(true);
             return;
         }
         if (box.matches('[data-branch]')) {
