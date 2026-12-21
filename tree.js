@@ -1,5 +1,20 @@
 (function() {
     const form = document.getElementById('ac-filter');
+    const feedback = document.getElementById('ac-feedback');
+    const pdfToggle = document.getElementById('ac-pdf-toggle');
+    const pdfPanel = document.getElementById('ac-pdf-options');
+    const marks = Array.from(pdfPanel.querySelectorAll('input'));
+    pdfToggle.addEventListener('click', () => {
+        pdfPanel.hidden = !pdfPanel.hidden;
+        pdfToggle.setAttribute('aria-expanded', String(!pdfPanel.hidden));
+        pdfToggle.querySelector('span').textContent = pdfPanel.hidden ? '▾' : '▴';
+    });
+    form.addEventListener('input', event => {
+        if (event.target === feedback) {
+            marks.forEach(mark => {mark.checked = feedback.checked;});
+        }
+        document.getElementById('ac-pdf-count').textContent = marks.filter(mark => mark.checked).length + ' / 4';
+    });
     const ext = document.getElementById('ac-ext');
     const button = document.getElementById('ac-preview');
     const results = document.getElementById('ac-results');

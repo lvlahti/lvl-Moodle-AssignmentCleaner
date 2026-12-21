@@ -33,6 +33,7 @@ final class report {
         $courses = cleaner::courses($filter['courses']);
         $groups = array_fill_keys(self::GROUPS, []);
         $extensions = $activities = $used = [];
+        $marks = array_fill_keys(array_intersect(cleaner::PDF_TYPES, $filter['types']), 0);
         $files = $bytes = $feedback = 0;
         $all = ['exclude' => [], 'group' => ''] + $filter;
         $add = function($group, $id, $label, $size) use (&$groups) {
@@ -42,7 +43,7 @@ final class report {
         };
         $sort = fn($a, $b) => $b['bytes'] <=> $a['bytes'] ?: strcmp($a['key'], $b['key']);
         cleaner::scan($all, function($row) use ($filter, $courses, &$groups, &$extensions, &$activities,
-                &$used, &$files, &$bytes, &$feedback, $add, $sort, $t) {
+                &$used, &$files, &$bytes, &$feedback, &$marks, $add, $sort, $t) {
             if (isset($row->filename)) {
                 $ext = cleaner::extension($row->filename);
                 $extensions[$ext] = ($extensions[$ext] ?? 0) + 1;
@@ -54,6 +55,9 @@ final class report {
                 return;
             }
             $used[$row->course] = $activities[$row->aid] = true;
+            if (isset($marks[$row->kind])) {
+                $marks[$row->kind]++;
+            }
             if (!isset($row->filename)) {
                 return;
             }
@@ -93,6 +97,9 @@ final class report {
         $stats = [$t('totalvolume') => display_size($bytes), $t('filecount') => $files,
             $t('assigncount') => count($activities), $t('coursecount') => count($used),
             $t('feedbackvolume') => display_size($feedback)];
+        foreach ($marks as $kind => $count) {
+            $stats[$t($kind)] = $count;
+        }
         foreach ($groups as $key => $rows) {
             foreach ($rows as $i => $row) {
                 $groups[$key][$i]['size'] = display_size($row['bytes']);

@@ -269,6 +269,25 @@ echo '</div></fieldset></div><div class="col-lg-6"><h3>' . $t('targets') . '</h3
 foreach (cleaner::GROUPS as $group => $types) {
     echo '<fieldset class="border rounded mb-2 p-2"><legend class="h5">' . $t($group) . '</legend>';
     foreach ($types as $type) {
+        if ($type === 'feedbackfiles') {
+            $chosen = array_intersect(cleaner::PDF_TYPES, $filter['types']);
+            $expanded = $chosen || in_array($type, $filter['types'], true);
+            echo '<div class="d-flex align-items-center flex-wrap"><label class="mx-2 mb-0">' .
+                '<input type="checkbox" name="types[]" value="feedbackfiles" id="ac-feedback" ' .
+                (in_array($type, $filter['types'], true) ? 'checked ' : '') . (!$extended ? 'disabled' : '') .
+                '> ' . $t($type) . '</label><button type="button" class="btn btn-sm btn-link" id="ac-pdf-toggle" ' .
+                'aria-controls="ac-pdf-options" aria-expanded="' . ($expanded ? 'true' : 'false') . '">' .
+                '<span aria-hidden="true">' . ($expanded ? '▴' : '▾') . '</span> ' . $t('pdfdetails') .
+                ' <bdi id="ac-pdf-count">' . count($chosen) . ' / 4</bdi></button></div>';
+            echo '<div class="mx-3 my-2 border rounded p-2" id="ac-pdf-options" ' . ($expanded ? '' : 'hidden') . '>';
+            foreach (cleaner::PDF_TYPES as $child) {
+                echo '<label class="d-block mx-2"><input type="checkbox" name="types[]" value="' . $child . '" ' .
+                    (in_array($child, $chosen, true) ? 'checked ' : '') . (!$extended ? 'disabled' : '') .
+                    '> ' . $t($child) . '</label>';
+            }
+            echo '<div class="small text-muted">' . $t('pdfhint') . '</div></div>';
+            continue;
+        }
         echo '<label class="mx-2"><input type="checkbox" name="types[]" value="' . $type . '" ' .
             (in_array($type, $filter['types']) ? 'checked' : '') . (!$extended && $type !== 'uploads' ? ' disabled' : '') .
             '> ' . $t($type) . '</label>';
@@ -323,6 +342,9 @@ if ($plan) {
         echo html_writer::div($t($filter['group']) . ' — ' . s($filter['focusname']), 'alert alert-info');
     }
     echo html_writer::div($t('pausehelp'), 'small mb-2');
+    if (array_intersect(cleaner::PDF_TYPES, $filter['types'])) {
+        echo $OUTPUT->notification($t('pdfhint'), 'warning');
+    }
     if (in_array('feedbackfiles', $filter['types'], true)) {
         echo $OUTPUT->notification($t('feedbackscope'), 'warning');
     }

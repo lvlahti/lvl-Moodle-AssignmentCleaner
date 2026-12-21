@@ -6,6 +6,21 @@ namespace local_assignmentcleaner;
 defined('MOODLE_INTERNAL') || die();
 
 final class cleaner {
+    public const PDF_TYPES = ['pdfpen', 'pdfshapes', 'pdfnotes', 'pdfrotation'];
+    private const PDF_TABLES = [
+        'pdfpen' => 'assignfeedback_editpdf_annot',
+        'pdfshapes' => 'assignfeedback_editpdf_annot',
+        'pdfnotes' => 'assignfeedback_editpdf_cmnt',
+        'pdfrotation' => 'assignfeedback_editpdf_rot',
+    ];
+
+    // Keep raw handwriting and comments out of the temporary deletion manifest.
+    private static function markhash(\stdClass $record): string {
+        $values = (array)$record;
+        ksort($values);
+        return hash('sha256', serialize($values));
+    }
+
     public const GROUPS = [
         'student' => ['uploads', 'grades', 'answers'],
         'teacher' => ['feedbackfiles', 'comments'],
@@ -66,7 +81,8 @@ final class cleaner {
         $fields = 'a.id AS aid, a.name, cx.id AS ctx';
         $id = 'a.id';
         $date = 'a.timemodified';
-        $graded = !$html && in_array($type, ['grades', 'comments', 'feedbackfiles'], true);
+        $ismark = isset(self::PDF_TABLES[$type]);
+        $graded = !$html && ($ismark || in_array($type, ['grades', 'comments', 'feedbackfiles'], true));
         if (!in_array($type, ['attachments', 'description'], true)) {
             $from .= ' JOIN {assign_submission} s ON s.assignment = a.id';
             $where .= " AND a.teamsubmission = 0 AND s.userid > 0 AND s.groupid = 0 AND s.status IN ('submitted','draft')";
@@ -115,6 +131,15 @@ final class cleaner {
             }
             $id = 'f.id';
             $fields .= ', f.filename, f.filepath, f.filesize, f.contenthash, f.itemid, f.timemodified AS uploaded';
+        } else if ($ismark) {
+            $table = self::PDF_TABLES[$type];
+            $from .= " JOIN {{$table}} mark ON mark.gradeid = g.id";
+            $id = 'mark.id';
+            if ($type === 'pdfpen') {
+                $where .= " AND mark.type = 'pen'";
+            } else if ($type === 'pdfshapes') {
+                $where .= " AND mark.type IN ('line','oval','rectangle','rect','highlight','stamp')";
+            }
         } else if ($type === 'answers') {
             $from .= ' JOIN {assignsubmission_onlinetext} ot ON ot.submission = s.id AND ot.assignment = a.id';
             $id = 'ot.id';
@@ -136,13 +161,21 @@ final class cleaner {
             $where .= " AND $date < :cutoff";
             $params['cutoff'] = $filter['before'];
         }
-        $sql = "SELECT $id AS id, $date AS modified, $fields $from $where AND $id > :cursor ORDER BY $id";
+        $selection = $ismark ? 'mark.*' : "$id AS id";
+        $sql = "SELECT $selection, $date AS modified, $fields $from $where AND $id > :cursor ORDER BY $id";
         $cursor = 0;
         do {
             $page = $DB->get_records_sql($sql, $params + ['cursor' => $cursor], 0, 250);
             foreach ($page as $row) {
                 $cursor = $row->id;
-                if (isset($row->filename)) {
+                if ($ismark) {
+                    $meta = ['modified', 'aid', 'name', 'ctx', 'sid', 'userid', 'latest', 'status',
+                        'attemptnumber', 'submitted', 'gid', 'graded'];
+                    $values = array_diff_key((array)$row, array_flip($meta));
+                    $row = (object)array_intersect_key((array)$row, array_flip($meta));
+                    $row->id = $cursor;
+                    $row->markhash = self::markhash((object)$values);
+                } else if (isset($row->filename)) {
                     $ext = self::extension($row->filename);
                     if (in_array($ext, $filter['exclude'], true)) {
                         continue;
@@ -160,7 +193,7 @@ final class cleaner {
     }
 
     public static function scan(array $filter, ?callable $visit = null): array {
-        if (empty($filter['types']) || array_diff($filter['types'], array_merge(...array_values(self::GROUPS)))) {
+        if (empty($filter['types']) || array_diff($filter['types'], self::PDF_TYPES, ...array_values(self::GROUPS))) {
             throw new \invalid_parameter_exception('types');
         }
         $digest = hash_init('sha256');
@@ -217,6 +250,16 @@ final class cleaner {
     private static function apply(\stdClass $row): void {
         global $DB, $CFG;
         $type = $row->kind;
+        if (isset(self::PDF_TABLES[$type])) {
+            $table = self::PDF_TABLES[$type];
+            $key = ['id' => $row->id, 'gradeid' => $row->gid];
+            $record = $DB->get_record($table, $key);
+            if (!$record || !hash_equals($row->markhash, self::markhash($record))) {
+                throw new \moodle_exception('changed', 'local_assignmentcleaner');
+            }
+            $DB->delete_records($table, $key);
+            return;
+        }
         if (isset(self::AREAS[$type])) {
             [$component, $area, $field] = self::AREAS[$type];
             if ($type === 'feedbackfiles' && $row->sourcecomponent === 'assignfeedback_editpdf') {

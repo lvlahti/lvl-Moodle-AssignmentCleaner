@@ -39,6 +39,21 @@ final class cleaner_test extends \advanced_testcase {
         $this->assertSame(10, cleaner::remove($filter, $plan['snapshot']));
         $this->assertSame(0, cleaner::scan($filter)['files']);
         $this->assertNotFalse($fs->get_file_by_id($other->get_id()));
+        // The marking layer can outlive the source PDF.
+        foreach (['pen', 'oval', 'line', 'rectangle', 'highlight', 'stamp'] as $type) {
+            $DB->insert_record('assignfeedback_editpdf_annot', ['gradeid' => $gid, 'type' => $type,
+                'draft' => (int)($type === 'line'), 'path' => '0,0:5,5']);
+        }
+        $note = $DB->insert_record('assignfeedback_editpdf_cmnt', ['gradeid' => $gid, 'rawtext' => 'Note']);
+        $DB->insert_record('assignfeedback_editpdf_rot', ['gradeid' => $gid, 'pathnamehash' => 'test', 'degree' => 90]);
+        $all = ['types' => array_merge(['feedbackfiles'], cleaner::PDF_TYPES)] + $filter;
+        $this->assertSame(8, cleaner::scan($all)['count']);
+        $this->assertSame(0, cleaner::scan($filter)['count']);
+        $pen = ['types' => ['pdfpen']] + $filter;
+        $this->assertSame(1, cleaner::remove($pen, cleaner::scan($pen)['snapshot']));
+        $this->assertTrue($DB->record_exists('assignfeedback_editpdf_cmnt', ['id' => $note]));
+        $this->assertSame(7, cleaner::remove($all, cleaner::scan($all)['snapshot']));
+        $this->assertSame(0, cleaner::scan($all)['count']);
         $this->assertEquals(75, $DB->get_field('assign_grades', 'grade', ['id' => $gid]));
         $this->assertSame('submitted', $DB->get_field('assign_submission', 'status', ['id' => $sid]));
     }
