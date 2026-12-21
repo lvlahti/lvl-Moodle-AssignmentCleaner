@@ -34,6 +34,11 @@ final class cleaner_test extends \advanced_testcase {
             'before' => 0, 'minimum' => 0, 'exclude' => []];
         $this->assertSame(2, cleaner::scan(['exclude' => ['pdf']] + $filter)['files']);
         $this->assertSame(0, cleaner::scan(['mode' => 'older'] + $filter)['files']);
+        $uploads = ['types' => ['teacheruploads']] + $filter;
+        $pdf = ['types' => ['pdffiles']] + $filter;
+        $this->assertSame(1, cleaner::scan($uploads)['files']);
+        $this->assertSame(9, cleaner::scan($pdf)['files']);
+        $this->assertSame(10, cleaner::scan(['types' => cleaner::FEEDBACK_TYPES] + $filter)['files']);
         $plan = cleaner::scan($filter);
         $this->assertSame(10, $plan['files']);
         $this->assertSame(10, cleaner::remove($filter, $plan['snapshot']));
@@ -46,7 +51,7 @@ final class cleaner_test extends \advanced_testcase {
         }
         $note = $DB->insert_record('assignfeedback_editpdf_cmnt', ['gradeid' => $gid, 'rawtext' => 'Note']);
         $DB->insert_record('assignfeedback_editpdf_rot', ['gradeid' => $gid, 'pathnamehash' => 'test', 'degree' => 90]);
-        $all = ['types' => array_merge(['feedbackfiles'], cleaner::PDF_TYPES)] + $filter;
+        $all = ['types' => cleaner::FEEDBACK_TYPES] + $filter;
         $this->assertSame(8, cleaner::scan($all)['count']);
         $this->assertSame(0, cleaner::scan($filter)['count']);
         $pen = ['types' => ['pdfpen']] + $filter;

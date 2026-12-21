@@ -3,7 +3,7 @@
 
 defined('MOODLE_INTERNAL') || die();
 $plugin->component = 'local_assignmentcleaner';
-$plugin->version = 2026122110;
+$plugin->version = 2026122111;
 $plugin->requires = 2025041400;
 $plugin->maturity = MATURITY_ALPHA;
-$plugin->release = '0.4.2-alpha';
+$plugin->release = '0.5.0-alpha';

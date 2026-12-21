@@ -7,6 +7,7 @@ defined('MOODLE_INTERNAL') || die();
 
 final class cleaner {
     public const PDF_TYPES = ['pdfpen', 'pdfshapes', 'pdfnotes', 'pdfrotation'];
+    public const FEEDBACK_TYPES = ['teacheruploads', 'pdffiles', ...self::PDF_TYPES];
     private const PDF_TABLES = [
         'pdfpen' => 'assignfeedback_editpdf_annot',
         'pdfshapes' => 'assignfeedback_editpdf_annot',
@@ -32,6 +33,9 @@ final class cleaner {
     ];
     private const AREAS = [
         'uploads' => ['assignsubmission_file', 'submission_files', 'submission'],
+        'teacheruploads' => ['assignfeedback_file', 'feedback_files', 'grade'],
+        'pdffiles' => ['assignfeedback_editpdf', 'download', null],
+        // Preserve the combined file selection for existing previews and queued jobs.
         'feedbackfiles' => ['assignfeedback_file', 'feedback_files', 'grade'],
         'attachments' => ['mod_assign', 'introattachment', null],
     ];
@@ -69,7 +73,7 @@ final class cleaner {
     private static function items(int $course, string $type, array $filter, bool $html = false): \Generator {
         global $DB;
         // Imported online text uses the submission ID, even if no grade has been created yet.
-        if ($type === 'feedbackfiles' && !$html) {
+        if (in_array($type, ['feedbackfiles', 'pdffiles'], true) && !$html) {
             yield from self::items($course, $type, $filter, true);
         }
         $params = ['course' => $course, 'level' => CONTEXT_MODULE];
@@ -82,7 +86,7 @@ final class cleaner {
         $id = 'a.id';
         $date = 'a.timemodified';
         $ismark = isset(self::PDF_TABLES[$type]);
-        $graded = !$html && ($ismark || in_array($type, ['grades', 'comments', 'feedbackfiles'], true));
+        $graded = !$html && ($ismark || in_array($type, ['grades', 'comments', 'feedbackfiles', 'teacheruploads', 'pdffiles'], true));
         if (!in_array($type, ['attachments', 'description'], true)) {
             $from .= ' JOIN {assign_submission} s ON s.assignment = a.id';
             $where .= " AND a.teamsubmission = 0 AND s.userid > 0 AND s.groupid = 0 AND s.status IN ('submitted','draft')";
@@ -107,11 +111,11 @@ final class cleaner {
         if (isset(self::AREAS[$type])) {
             [$component, $area] = self::AREAS[$type];
             $item = match ($type) {
-                'uploads' => 's.id', 'feedbackfiles' => $html ? 's.id' : 'g.id', 'attachments' => '0',
+                'uploads' => 's.id', 'teacheruploads' => 'g.id', 'pdffiles', 'feedbackfiles' => $html ? 's.id' : 'g.id', 'attachments' => '0',
             };
             $from .= " JOIN {files} f ON f.contextid = cx.id AND f.itemid = $item";
             $match = '(f.component = :component AND f.filearea = :area)';
-            if ($type === 'feedbackfiles') {
+            if (in_array($type, ['feedbackfiles', 'pdffiles'], true)) {
                 $fields .= ', f.component AS sourcecomponent, f.filearea AS sourcearea';
                 if ($html) {
                     $component = 'assignfeedback_editpdf';
@@ -119,11 +123,15 @@ final class cleaner {
                 } else {
                     [$in, $pdfparams] = $DB->get_in_or_equal(self::PDF_AREAS, SQL_PARAMS_NAMED, 'pdfarea');
                     $params += $pdfparams + ['pdfcomponent' => 'assignfeedback_editpdf'];
-                    $match = "($match OR (f.component = :pdfcomponent AND f.filearea $in))";
+                    $pdfmatch = "(f.component = :pdfcomponent AND f.filearea $in)";
+                    $match = $type === 'pdffiles' ? $pdfmatch : "($match OR $pdfmatch)";
                 }
             }
             $from .= " AND $match";
-            $params += ['component' => $component, 'area' => $area, 'minimum' => $filter['minimum']];
+            if ($type !== 'pdffiles' || $html) {
+                $params += ['component' => $component, 'area' => $area];
+            }
+            $params['minimum'] = $filter['minimum'];
             $where .= " AND f.filename <> '.' AND f.filesize >= :minimum";
             if ($filter['before']) {
                 $where .= ' AND f.timemodified < :filecut';
@@ -192,14 +200,21 @@ final class cleaner {
         } while (count($page) === 250);
     }
 
-    public static function scan(array $filter, ?callable $visit = null): array {
-        if (empty($filter['types']) || array_diff($filter['types'], self::PDF_TYPES, ...array_values(self::GROUPS))) {
+    public static function scan(array $filter, ?callable $visit = null, ?callable $tick = null): array {
+        if (in_array('feedbackfiles', $filter['types'] ?? [], true) &&
+                array_intersect(['teacheruploads', 'pdffiles'], $filter['types'])) {
+            throw new \invalid_parameter_exception('types');
+        }
+        if (empty($filter['types']) || array_diff($filter['types'], self::FEEDBACK_TYPES, ...array_values(self::GROUPS))) {
             throw new \invalid_parameter_exception('types');
         }
         $digest = hash_init('sha256');
         $summary = $parts = [];
         $count = $bytes = $files = 0;
-        foreach (self::courses($filter['courses']) as $course) {
+        $courses = self::courses($filter['courses']);
+        $units = count($courses) * count($filter['types']);
+        $done = 0;
+        foreach ($courses as $course) {
             $part = hash_init('sha256');
             hash_update($part, serialize($course));
             hash_update($digest, serialize($course));
@@ -220,6 +235,9 @@ final class cleaner {
                     if ($visit) {
                         $visit($row);
                     }
+                }
+                if ($tick) {
+                    $tick(++$done, $units, 'scanning');
                 }
             }
             if ($line['counts']) {
@@ -262,7 +280,7 @@ final class cleaner {
         }
         if (isset(self::AREAS[$type])) {
             [$component, $area, $field] = self::AREAS[$type];
-            if ($type === 'feedbackfiles' && $row->sourcecomponent === 'assignfeedback_editpdf') {
+            if (in_array($type, ['feedbackfiles', 'pdffiles'], true) && $row->sourcecomponent === 'assignfeedback_editpdf') {
                 $component = 'assignfeedback_editpdf';
                 $area = $row->sourcearea;
                 $field = null;

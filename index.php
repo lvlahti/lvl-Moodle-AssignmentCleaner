@@ -116,13 +116,38 @@ if ($action) {
     if (array_diff($filter['types'], ['uploads'])) {
         require_capability('local/assignmentcleaner:content', context_system::instance());
     }
+    $stream = in_array($action, ['extensions', 'preview'], true) && optional_param('stream', false, PARAM_BOOL);
+    $tick = null;
+    if ($stream) {
+        header('Content-Type: application/x-ndjson; charset=utf-8');
+        header('X-Accel-Buffering: no');
+        header('Cache-Control: no-store');
+        $tick = static function($done, $total, $phase) {
+            static $last = 0;
+            if ($done < $total && microtime(true) - $last < 0.2) {
+                return;
+            }
+            $last = microtime(true);
+            echo json_encode(compact('done', 'total', 'phase')) . "\n";
+            if (ob_get_level()) {
+                @ob_flush();
+            }
+            flush();
+        };
+    }
     if ($action === 'extensions') {
         \core\session\manager::write_close();
-        header('Content-Type: application/json; charset=utf-8');
-        echo json_encode(report::build($filter), JSON_THROW_ON_ERROR);
+        if (!$stream) {
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo json_encode(report::build($filter, $tick), JSON_THROW_ON_ERROR);
         exit;
     }
-    $plan = cleaner::scan($filter);
+    $storage = $action === 'preview' ? new \local_assignmentcleaner\storage() : null;
+    $plan = cleaner::scan($filter, $storage ? fn($row) => $storage->add($row) : null, $tick);
+    if ($storage) {
+        $space = $storage->calculate($tick);
+    }
     if ($action === 'preview') {
         unset($SESSION->local_assignmentcleaner);
         if ($plan['count']) {
@@ -156,10 +181,19 @@ if ($action === 'export') {
     \core\dataformat::download_data('assignment-summary', 'excel', $headers, $records);
     exit;
 }
+if (!empty($stream)) {
+    ob_start();
+    $start = '<form method="post" action="' . $url->out() . '"><input type="hidden" name="sesskey" value="' . sesskey() . '">';
+    require(__DIR__ . '/preview.php');
+    echo json_encode(['html' => ob_get_clean()], JSON_THROW_ON_ERROR);
+    exit;
+}
 $PAGE->requires->js_init_code(file_get_contents(__DIR__ . '/tree.js'));
 echo $OUTPUT->header();
 echo $OUTPUT->heading($t('pluginname'));
 if (is_siteadmin()) {
+    echo html_writer::link(new moodle_url('/local/assignmentcleaner/trash.php'), $t('trash'),
+        ['class' => 'btn btn-outline-secondary mb-3', 'id' => 'ac-trash']);
     $config = get_config('local_assignmentcleaner');
     $installed = core_plugin_manager::instance()->get_plugin_info('local_assignmentcleaner')->release;
     $status = $config->checkstatus ?? 'pendingcheck';
@@ -270,17 +304,20 @@ foreach (cleaner::GROUPS as $group => $types) {
     echo '<fieldset class="border rounded mb-2 p-2"><legend class="h5">' . $t($group) . '</legend>';
     foreach ($types as $type) {
         if ($type === 'feedbackfiles') {
-            $chosen = array_intersect(cleaner::PDF_TYPES, $filter['types']);
-            $expanded = $chosen || in_array($type, $filter['types'], true);
+            $chosen = array_intersect(cleaner::FEEDBACK_TYPES, $filter['types']);
+            if (in_array($type, $filter['types'], true)) {
+                $chosen = array_merge(['teacheruploads', 'pdffiles'], $chosen);
+            }
+            $expanded = !empty($chosen);
             echo '<div class="d-flex align-items-center flex-wrap"><label class="mx-2 mb-0">' .
-                '<input type="checkbox" name="types[]" value="feedbackfiles" id="ac-feedback" ' .
-                (in_array($type, $filter['types'], true) ? 'checked ' : '') . (!$extended ? 'disabled' : '') .
+                '<input type="checkbox" id="ac-feedback" ' .
+                (count($chosen) === count(cleaner::FEEDBACK_TYPES) ? 'checked ' : '') . (!$extended ? 'disabled' : '') .
                 '> ' . $t($type) . '</label><button type="button" class="btn btn-sm btn-link" id="ac-pdf-toggle" ' .
                 'aria-controls="ac-pdf-options" aria-expanded="' . ($expanded ? 'true' : 'false') . '">' .
                 '<span aria-hidden="true">' . ($expanded ? '▴' : '▾') . '</span> ' . $t('pdfdetails') .
-                ' <bdi id="ac-pdf-count">' . count($chosen) . ' / 4</bdi></button></div>';
+                ' <bdi id="ac-pdf-count">' . count($chosen) . ' / ' . count(cleaner::FEEDBACK_TYPES) . '</bdi></button></div>';
             echo '<div class="mx-3 my-2 border rounded p-2" id="ac-pdf-options" ' . ($expanded ? '' : 'hidden') . '>';
-            foreach (cleaner::PDF_TYPES as $child) {
+            foreach (cleaner::FEEDBACK_TYPES as $child) {
                 echo '<label class="d-block mx-2"><input type="checkbox" name="types[]" value="' . $child . '" ' .
                     (in_array($child, $chosen, true) ? 'checked ' : '') . (!$extended ? 'disabled' : '') .
                     '> ' . $t($child) . '</label>';
@@ -320,8 +357,14 @@ echo '<div id="ac-ext" aria-live="polite" data-empty="' . s($t('noext')) . '" da
 echo '<input type="hidden" name="group" value="' . s($filter['group'] ?? '') . '">' .
     '<input type="hidden" name="keys" value="' . s(json_encode($filter['keys'] ?? [])) . '">' .
     '<input type="hidden" name="focusname" value="' . s($filter['focusname'] ?? '') . '">';
+$labels = array_combine($keys = ['scanning', 'hashes', 'elapsed', 'eta', 'livestats', 'preview'], array_map($t, $keys));
+echo '<div id="ac-meter" data-failed="' . s($t('scanfailed')) . '" hidden class="alert alert-info shadow-sm" style="position:fixed;bottom:2rem;inset-inline-start:5%;width:min(90%,32rem);z-index:1050" data-labels="' .
+    s(json_encode($labels)) . '"><div role="status"></div><progress max="100" class="w-100"></progress></div>';
 echo '<section class="border rounded p-3 mb-3" id="ac-live" hidden><h4>' . $t('livestats') . '</h4>' .
     '<div id="ac-stats" class="d-flex flex-wrap mb-3" aria-live="polite"></div>' .
+    '<p class="small">' . $t('spacehelp') . '</p><details class="mb-3"><summary>' . $t('duplicates') .
+    '</summary><p>' . $t('duphelp') . '</p><div id="ac-dups" data-empty="' . s($t('nodups')) .
+    '" style="max-height:24rem;overflow:auto"></div></details>' .
     '<div id="ac-focus" hidden><strong></strong> <button type="button" class="btn btn-link">' . $t('resetfocus') .
     '</button></div><details><summary>' . $t('topusage') . '</summary><p class="small">' . $t('tophelp') . '</p>' .
     '<select id="ac-ranking" aria-label="' . $t('topusage') . '" class="form-select w-auto mb-2">';
@@ -333,41 +376,7 @@ echo '</select><div class="table-responsive"><table class="table table-sm"><thea
     '<tbody id="ac-ranks" data-select="' . s($t('selectrow')) . '"></tbody></table></div></details></section>';
 echo '<button class="btn btn-primary" disabled id="ac-preview" name="action" value="preview">' .
     $t('preview') . '</button></form>';
-if ($plan) {
-    echo '<section id="ac-results" class="mt-4"><h3>' . $t('preview') . ' · ' . $plan['count'] . ' ' . $t('items') .
-        ' · ' . $plan['files'] . ' ' . $t('files') . ' · ' . display_size($plan['bytes']) . '</h3>';
-    echo html_writer::div($t('exclude') . ' — ' . s(implode(', ', array_map(fn($e) => $e === '' ?
-        $t('nosuffix') : $e, $filter['exclude'])) ?: '—'), 'mb-2');
-    if (!empty($filter['group'])) {
-        echo html_writer::div($t($filter['group']) . ' — ' . s($filter['focusname']), 'alert alert-info');
-    }
-    echo html_writer::div($t('pausehelp'), 'small mb-2');
-    if (array_intersect(cleaner::PDF_TYPES, $filter['types'])) {
-        echo $OUTPUT->notification($t('pdfhint'), 'warning');
-    }
-    if (in_array('feedbackfiles', $filter['types'], true)) {
-        echo $OUTPUT->notification($t('feedbackscope'), 'warning');
-    }
-    $table = new html_table();
-    $headers[3] = $t('volume');
-    $table->head = $headers;
-    foreach ($records as $record) {
-        $record[3] = display_size($record[3]);
-        $table->data[] = array_map('s', $record);
-    }
-    echo '<div class="table-responsive">' . html_writer::table($table) . '</div>';
-    if ($plan['count']) {
-        $form = $start . '<input type="hidden" name="token" value="' . s($state->token) . '">';
-        echo $form . '<button class="btn btn-secondary" name="action" value="export">Excel</button></form>';
-        echo $form . '<p><label><input required type="checkbox" name="backup" value="1"> ' . $t('backup') . '</label></p>';
-        $phrase = 'DELETE ' . $plan['count'];
-        echo '<label>' . $t('confirm') . ' <bdi>' . $phrase . '</bdi> <input required dir="ltr" name="confirm" pattern="' .
-            $phrase . '"></label> <button class="btn btn-danger" name="action" value="queue">' . $t('queue') . '</button></form>';
-    } else {
-        echo $OUTPUT->notification($t('empty'), 'info');
-    }
-    echo '</section>';
-}
+require(__DIR__ . '/preview.php');
 $calendar = filters::calendar(core_date::get_user_timezone_object());
 echo '<dialog id="ac-calendar" class="rounded border shadow p-3" dir="rtl" aria-labelledby="ac-title" ' .
     'style="width:23rem;max-width:94vw" data-calendar="' . s(json_encode($calendar)) . '">' .

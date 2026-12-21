@@ -9,15 +9,22 @@
         pdfToggle.setAttribute('aria-expanded', String(!pdfPanel.hidden));
         pdfToggle.querySelector('span').textContent = pdfPanel.hidden ? '▾' : '▴';
     });
+    const syncFeedback = () => {
+        const selected = marks.filter(mark => mark.checked).length;
+        feedback.checked = selected === marks.length;
+        feedback.indeterminate = selected > 0 && selected < marks.length;
+        document.getElementById('ac-pdf-count').textContent = selected + ' / ' + marks.length;
+    };
+    syncFeedback();
     form.addEventListener('input', event => {
         if (event.target === feedback) {
             marks.forEach(mark => {mark.checked = feedback.checked;});
         }
-        document.getElementById('ac-pdf-count').textContent = marks.filter(mark => mark.checked).length + ' / 4';
+        syncFeedback();
     });
     const ext = document.getElementById('ac-ext');
     const button = document.getElementById('ac-preview');
-    const results = document.getElementById('ac-results');
+    let results = document.getElementById('ac-results');
     const courses = Array.from(form.querySelectorAll('[data-course]'));
     const branches = Array.from(form.querySelectorAll('[data-branch]'));
     const excluded = new Set(JSON.parse(form.elements.exclude.value));
@@ -149,6 +156,20 @@
             line.append(name, number);
             stats.append(line);
         }
+        const list = document.getElementById('ac-dups');
+        list.replaceChildren();
+        for (const row of data.duplicates) {
+            const item = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = row.size + ' · ' + row.uses + ' / ' + row.total + ' · ' + row.places.split('\n')[0];
+            const body = document.createElement('div');
+            body.style.whiteSpace = 'pre-line';
+            body.textContent = row.places;
+            item.className = 'border-bottom py-2';
+            item.append(summary, body);
+            list.append(item);
+        }
+        if (!list.childElementCount) list.textContent = list.dataset.empty;
         groups = data.groups;
         focus.hidden = !form.elements.group.value;
         focus.querySelector('strong').textContent = form.elements.focusname.value;
@@ -206,7 +227,67 @@
     }
     let timer;
     let revision = 0;
+    const meter = document.getElementById('ac-meter');
+    const labels = JSON.parse(meter.dataset.labels);
+    const bar = meter.querySelector('progress');
+    let controller;
+    async function request(data) {
+        const local = controller = new AbortController();
+        const title = labels[data.get('action') === 'preview' ? 'preview' : 'livestats'];
+        const start = performance.now();
+        let phaseStart = start, phase = 'scanning', done = 0, total = 0;
+        const time = seconds => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+        function draw() {
+            if (local.signal.aborted) return;
+            const now = performance.now();
+            let line = title + ' · ' + labels[phase] + ' · ' + labels.elapsed + ' ' + time(Math.floor((now - start) / 1000));
+            if (total) {
+                bar.value = Math.floor(100 * done / total);
+                line += ' · ' + done + '/' + total + ' (' + bar.value + '%)';
+                if (done > 0 && done < total) {
+                    line += ' · ' + labels.eta + ' ' + time(Math.ceil((now - phaseStart) * (total - done) / done / 1000));
+                }
+            } else {
+                bar.removeAttribute('value');
+            }
+            meter.firstElementChild.textContent = line;
+        }
+        meter.hidden = false;
+        draw();
+        const clock = setInterval(draw, 1000);
+        try {
+            data.set('stream', '1');
+            const response = await fetch(form.getAttribute('action'),
+                {method:'POST', body:data, signal:local.signal});
+            if (!response.ok) throw new Error('Request failed');
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                buffer += decoder.decode(part.value, {stream:true});
+                let newline;
+                while ((newline = buffer.indexOf('\n')) >= 0) {
+                    const line = buffer.slice(0, newline).trim();
+                    buffer = buffer.slice(newline + 1);
+                    if (!line) continue;
+                    const info = JSON.parse(line);
+                    if (!info.phase) return info;
+                    if (phase !== info.phase) phaseStart = performance.now();
+                    ({phase, done, total} = info);
+                    draw();
+                }
+            }
+            return JSON.parse(buffer + decoder.decode());
+        } finally {
+            clearInterval(clock);
+            if (local === controller) meter.hidden = true;
+        }
+    }
     function refresh(keepExtensions = false) {
+        controller?.abort();
+        meter.hidden = true;
         const current = ++revision;
         clearTimeout(timer);
         live.hidden = true;
@@ -233,15 +314,14 @@
             data.set('action', 'extensions');
             data.set('exclude', JSON.stringify(Array.from(excluded)));
             try {
-                const response = await fetch(form.getAttribute('action'), {method: 'POST', body: data});
-                const counts = await response.json();
+                const counts = await request(data);
                 if (counts.error) {
                     if (revision === current) {
                         ext.textContent = counts.error;
                     }
                     return;
                 }
-                if (!response.ok || !counts.extensions) {
+                if (!counts.extensions) {
                     throw new Error('Invalid extension response');
                 }
                 if (revision !== current) {
@@ -305,9 +385,25 @@
         }
         refresh();
     });
-    form.addEventListener('submit', function(event) {
-        if (button.disabled) {
-            event.preventDefault();
+    form.addEventListener('submit', async function(event) {
+        event.preventDefault();
+        if (button.disabled) return;
+        const current = ++revision;
+        const data = new FormData(form);
+        data.set('action', 'preview');
+        button.disabled = true;
+        results?.remove();
+        try {
+            const result = await request(data);
+            if (current !== revision) return;
+            if (!result.html) throw new Error('Missing preview');
+            form.insertAdjacentHTML('afterend', result.html);
+            results = document.getElementById('ac-results');
+            results.scrollIntoView();
+        } catch (error) {
+            if (current === revision) window.alert(meter.dataset.failed);
+        } finally {
+            if (current === revision) button.disabled = false;
         }
     });
     refresh();

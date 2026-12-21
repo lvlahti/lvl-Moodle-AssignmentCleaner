@@ -27,7 +27,7 @@ final class report {
         return $key !== null && in_array((string)$key, $filter['keys'], true);
     }
 
-    public static function build(array $filter): array {
+    public static function build(array $filter, ?callable $tick = null): array {
         global $DB;
         $t = fn($key) => get_string($key, 'local_assignmentcleaner');
         $courses = cleaner::courses($filter['courses']);
@@ -42,8 +42,9 @@ final class report {
             $groups[$group][$id]['bytes'] += $size;
         };
         $sort = fn($a, $b) => $b['bytes'] <=> $a['bytes'] ?: strcmp($a['key'], $b['key']);
+        $storage = new storage();
         cleaner::scan($all, function($row) use ($filter, $courses, &$groups, &$extensions, &$activities,
-                &$used, &$files, &$bytes, &$feedback, &$marks, $add, $sort, $t) {
+                &$used, &$files, &$bytes, &$feedback, $storage, &$marks, $add, $sort, $t) {
             if (isset($row->filename)) {
                 $ext = cleaner::extension($row->filename);
                 $extensions[$ext] = ($extensions[$ext] ?? 0) + 1;
@@ -66,7 +67,8 @@ final class report {
             $bytes += $size;
             $course = $courses[$row->course];
             $activity = $row->name . ' · ' . $course->shortname;
-            if ($row->kind === 'feedbackfiles') {
+            $storage->add($row, $row->filename . ' · ' . $activity . ' · ' . $t($row->kind));
+            if (in_array($row->kind, ['feedbackfiles', 'teacheruploads', 'pdffiles'], true)) {
                 $feedback += $size;
             }
             if ($row->kind === 'uploads') {
@@ -80,7 +82,8 @@ final class report {
                 uasort($groups['byfile'], $sort);
                 $groups['byfile'] = array_slice($groups['byfile'], 0, 20, true);
             }
-        });
+        }, $tick);
+        $space = $storage->calculate($tick);
         foreach ($groups as $key => $rows) {
             usort($rows, $sort);
             $groups[$key] = array_slice($rows, 0, 20);
@@ -105,6 +108,6 @@ final class report {
                 $groups[$key][$i]['size'] = display_size($row['bytes']);
             }
         }
-        return ['extensions' => (object)$extensions, 'stats' => $stats, 'groups' => $groups];
+        return ['extensions' => (object)$extensions, 'stats' => $stats + $space['stats'], 'duplicates' => $space['duplicates'], 'groups' => $groups];
     }
 }

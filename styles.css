@@ -1,0 +1,18 @@
+#ac-live .table-responsive,
+#ac-results .table-responsive,
+:is(#ac-live, #ac-results) :is(table, thead, tbody, tr, th, td) {
+    --bs-table-bg: transparent;
+    --bs-table-color: inherit;
+    background: transparent !important;
+    color: inherit !important;
+    box-shadow: none !important;
+}
+#ac-ranks button {
+    color: inherit;
+    background: transparent;
+    border: 1px solid currentColor;
+}
+#ac-ranks button:hover, #ac-ranks button:focus-visible {
+    text-decoration: underline;
+    outline: 2px solid currentColor;
+}
